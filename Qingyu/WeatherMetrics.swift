@@ -398,3 +398,13 @@ struct WeatherBackdropPhase: Equatable {
         return Self(theme: icon)
     }
 }
+
+struct WeatherPagerPresentationKey: Equatable {
+    let slot: WeatherNativeDeck.Slot
+    let city: String?
+    let provider: String
+    let focus: Bool
+    let weatherAt: Date?
+    let hourlyAt: Date?
+    let focusedDetails: [String]
+}

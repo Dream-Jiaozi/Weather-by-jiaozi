@@ -19,6 +19,16 @@ enum HybridTests {
         assert(WeatherNativeDeck.settledSlot(in: deck.slots, x: 99999, pageWidth: 390) == .saved("d"))
         assert(WeatherNativeDeck.settledSlot(in: deck.slots, x: 0, pageWidth: 0) == nil)
         assert(WeatherNativeDeck.settledSlot(in: deck.slots, x: .nan, pageWidth: 390) == nil)
+        let pageID = WeatherNativeDeck.Slot.saved("a")
+        let savedAt = Date(timeIntervalSince1970: 100)
+        let inactive = WeatherPagerPresentationKey(slot: pageID, city: "a", provider: "openMeteo",
+            focus: false, weatherAt: savedAt, hourlyAt: savedAt, focusedDetails: [])
+        let repeated = WeatherPagerPresentationKey(slot: pageID, city: "a", provider: "openMeteo",
+            focus: false, weatherAt: savedAt, hourlyAt: savedAt, focusedDetails: [])
+        let settled = WeatherPagerPresentationKey(slot: pageID, city: "a", provider: "openMeteo",
+            focus: true, weatherAt: savedAt, hourlyAt: savedAt, focusedDetails: ["false"])
+        assert(inactive == repeated)
+        assert(inactive.slot == settled.slot && inactive.hourlyAt == settled.hourlyAt && inactive != settled)
         let oldSky = WeatherBackdropPhase(theme: "rain")
         assert(oldSky.receiving("snow", moving: true) == oldSky)
         assert(oldSky.receiving(nil, moving: false) == oldSky)

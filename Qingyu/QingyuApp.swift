@@ -278,6 +278,8 @@ private struct WeatherHome: View {
     @State private var showProvenance = false
     @State private var deckCities = SavedCity.deck()
     @State private var nativePageCache: [String: ModuleSnapshot<Forecast>] = [:]
+    @State private var nativeHourCache: [String: ModuleSnapshot<HourlyWeatherReport>] = [:]
+    @State private var selectedHoursAt: Date?
     @State private var requestedPage: WeatherNativeDeck.Slot?
     @State private var backgroundTheme = WeatherBackdropPhase()
     @State private var pagerMoving = false
@@ -397,16 +399,8 @@ private struct WeatherHome: View {
         NavigationStack {
             SystemWeatherPager(pages: nativeDeck.slots, settled: selectedNativeTab,
                                requested: requestedPage, reduceMotion: reduceMotion,
-                               onMoving: { pagerMoving = true }, onSettled: commitNativePage) { slot in
-                if slot == selectedNativeTab { AnyView(nativeLivePage.id(slot)) }
-                else { AnyView(nativeCachedPage(slot).id(slot)) }
-            }
-            .background {
-                ZStack {
-                    Color(red: 0.15, green: 0.28, blue: 0.49)
-                    weatherBackdrop(backgroundTheme.theme).id(backgroundTheme.theme).transition(.opacity)
-                }.ignoresSafeArea().accessibilityHidden(true)
-            }
+                               onMoving: { pagerMoving = true }, onSettled: commitNativePage,
+                               page: makeWeatherPage)
             .onChange(of: forecast?.current.icon, initial: true) { _, icon in
                 applyBackground(icon: icon, moving: pagerMoving)
             }
@@ -414,6 +408,11 @@ private struct WeatherHome: View {
             .preferredColorScheme(.dark)
             .task(id: nativeCacheKeys) { await refreshNativePageCache() }
             .safeAreaInset(edge: .bottom, spacing: 0) { dashboardDock }
+            .background {
+                StableWeatherBackdrop(theme: backgroundTheme.theme, reduceMotion: reduceMotion,
+                                      render: weatherBackdrop)
+                    .ignoresSafeArea().accessibilityHidden(true)
+            }
             .alert("华风爱科小组件授权", isPresented: $showWidgetGrant) {
                 if WeatherKey.read().isEmpty {
                     Button("填写 Key") { sheet = .sources }
@@ -507,11 +506,17 @@ private struct WeatherHome: View {
         }
     }
 
-    private var nativeLivePage: some View {
-        ScrollView {
+    private func unifiedWeatherPage(_ slot: WeatherNativeDeck.Slot) -> some View {
+        let focused = slot == selectedNativeTab
+        let pageCity = nativePageCity(slot) ?? (focused ? city : nil)
+        let pageReport = focused ? forecast : pageCity.flatMap(nativePageSample)?.value
+        let pageHours = focused ? hourlyPreview : pageCity.flatMap(nativeHoursSample)?.value
+        let pageRawName = pageCity?.name ?? "当前位置"
+        let pageUsesLocation = slot == .location
+        return ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if let forecast {
-                        hero(forecast)
+                    if let forecast = pageReport {
+                        hero(forecast, showing: pageCity ?? city, location: pageUsesLocation && pageCity != nil)
                             .background {
                                 GeometryReader { geometry in
                                     Color.clear.preference(key: DashboardOffsetKey.self,
@@ -525,12 +530,12 @@ private struct WeatherHome: View {
                             }.font(.caption2).foregroundStyle(.white.opacity(0.85))
                         }
                     }
-                    if usesLocation && !showingLocation {
+                    if focused && usesLocation && !showingLocation {
                         Label(positioning.status, systemImage: "location")
                             .font(.footnote).padding(12).weatherPanel(radius: 16)
                             .accessibilityElement(children: .combine)
                     }
-                    if let failure {
+                    if focused, let failure {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(forecast == nil ? "暂时没取到天气" : "刷新失败，仍显示上次数据", systemImage: "exclamationmark.circle")
                                 .font(.headline)
@@ -549,17 +554,17 @@ private struct WeatherHome: View {
                         .weatherPanel(radius: 23)
                     }
 
-                    if let forecast {
-                        WeatherDashboard(report: forecast, alerts: activeAlerts, warningFetchedAt: activeWarningTime,
-                                         warningStale: warningsError != nil, hourly: hourlyPreview,
-                                         forecastLoading: detailRefreshing, air: selectedAir, airNote: airReadout,
+                    if let forecast = pageReport {
+                        WeatherDashboard(report: forecast, alerts: focused ? activeAlerts : [], warningFetchedAt: focused ? activeWarningTime : nil,
+                                         warningStale: focused && warningsError != nil, hourly: pageHours,
+                                         forecastLoading: !focused || detailRefreshing, air: focused ? selectedAir : nil, airNote: focused ? airReadout : nil,
                                          openAlerts: { sheet = .warnings }, openHourly: showHourly,
                                          openMetrics: openMetric)
                     } else {
-                        if loading && !needsWeatherKey {
+                        if !focused || (loading && !needsWeatherKey) {
                             VStack(spacing: 12) {
-                                Text(city.name).font(.largeTitle)
-                                ProgressView("读取天气…").tint(.white)
+                                Text(pageRawName).font(.largeTitle)
+                                Text("读取天气…").font(.subheadline).foregroundStyle(.white.opacity(0.78))
                             }.frame(maxWidth: .infinity).padding(.vertical, 8)
                         } else if needsWeatherKey {
                             Button { sheet = .sources } label: {
@@ -569,14 +574,14 @@ private struct WeatherHome: View {
                         } else {
                             hourlyButton
                         }
-                        CompactWarningCard(alerts: activeAlerts, fetchedAt: activeWarningTime, stale: warningsError != nil) { sheet = .warnings }
-                        QWeatherAirCard(sample: selectedAir, note: airReadout) { openMetric(.air) }
+                        CompactWarningCard(alerts: focused ? activeAlerts : [], fetchedAt: focused ? activeWarningTime : nil, stale: focused && warningsError != nil) { sheet = .warnings }
+                        QWeatherAirCard(sample: focused ? selectedAir : nil, note: focused ? airReadout : nil) { openMetric(.air) }
                         Button { openMetric(.sky) } label: {
                             Label("查看日出日落与月相 · 本机估算", systemImage: "sun.horizon")
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
                         }.buttonStyle(.plain)
                     }
-                    sourceFooter
+                    if focused { sourceFooter }
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 18)
@@ -584,18 +589,18 @@ private struct WeatherHome: View {
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
-            .id(usesLocation ? "current-location" : savedCity.id)
             .coordinateSpace(name: "weather-home-scroll")
             .onPreferenceChange(DashboardOffsetKey.self) { heroBottom in
-                let next = forecast != nil && heroBottom < (compactHero ? 62 : 48)
+                guard focused, slot == selectedNativeTab else { return }
+                let next = pageReport != nil && heroBottom < (compactHero ? 62 : 48)
                 if next != compactHero {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { compactHero = next }
                 }
             }
             .scrollBounceBehavior(.always)
-            .refreshable { await refreshBoth() }
+            .refreshable { if slot == selectedNativeTab { await refreshBoth() } }
             .backgroundPreferenceValue(WeatherSurfaceBounds.self) { anchors in
-                if let kind = forecast?.current.icon, ["rain", "storm", "snow"].contains(kind) {
+                if focused, let kind = pageReport?.current.icon, ["rain", "storm", "snow"].contains(kind) {
                     GeometryReader { proxy in
                         WeatherParticles(kind: kind, surfaces: anchors.map { proxy[$0] }, layer: .sky,
                                          running: scenePhase == .active && sheet == nil)
@@ -604,7 +609,7 @@ private struct WeatherHome: View {
                 }
             }
             .overlayPreferenceValue(WeatherSurfaceBounds.self) { anchors in
-                if forecast?.current.icon == "snow" {
+                if focused, pageReport?.current.icon == "snow" {
                     GeometryReader { proxy in
                         WeatherParticles(kind: "snow", surfaces: anchors.map { proxy[$0] }, layer: .cardRims,
                                          running: scenePhase == .active && sheet == nil)
@@ -612,10 +617,11 @@ private struct WeatherHome: View {
                     .clipped().allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
+            .accessibilityHidden(!focused)
             .overlay(alignment: .top) {
-                if compactHero, let current = forecast?.current {
+                if focused, compactHero, let current = pageReport?.current {
                     VStack(spacing: 2) {
-                        Text(city.name).font(.headline).foregroundStyle(.white).lineLimit(1)
+                        Text(pageRawName).font(.headline).foregroundStyle(.white).lineLimit(1)
                         Text("\(current.temp)° | \(current.text)").font(.caption.weight(.medium))
                             .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                     }
@@ -673,48 +679,47 @@ private struct WeatherHome: View {
     @MainActor private func refreshNativePageCache() async {
         let keys = Set(nativeCacheKeys)
         var next = nativePageCache.filter { keys.contains($0.key) }
+        var nextHours = nativeHourCache.filter { keys.contains($0.key) }
         for cacheKey in keys {
-            if let cached = await HybridStores.weather.read(cacheKey, maxAge: 12 * 3600) {
-                next[cacheKey] = cached
-            }
+            async let cachedForecast = HybridStores.weather.read(cacheKey, maxAge: 12 * 3600)
+            async let cachedHours = HybridStores.hours.read(cacheKey, maxAge: 12 * 3600)
+            if let cached = await cachedForecast { next[cacheKey] = cached }
+            if let cached = await cachedHours { nextHours[cacheKey] = cached }
         }
         guard !Task.isCancelled, keys == Set(nativeCacheKeys) else { return }
         for (key, value) in nativePageCache where keys.contains(key) {
             if next[key].map({ $0.fetchedAt < value.fetchedAt }) ?? true { next[key] = value }
         }
         nativePageCache = next
+        for (key, value) in nativeHourCache where keys.contains(key) {
+            if nextHours[key].map({ $0.fetchedAt < value.fetchedAt }) ?? true { nextHours[key] = value }
+        }
+        nativeHourCache = nextHours
     }
 
-    private func nativeCachedPage(_ slot: WeatherNativeDeck.Slot) -> some View {
+    private func nativeHoursSample(_ city: City) -> ModuleSnapshot<HourlyWeatherReport>? {
+        guard let sample = nativeHourCache[nativeCacheKey(city)],
+              sample.fresh(at: .now, ttl: 12 * 3600) else { return nil }
+        return sample
+    }
+
+    private func makeWeatherPage(_ slot: WeatherNativeDeck.Slot) -> WeatherPagerContent {
+        let focused = slot == selectedNativeTab
         let pageCity = nativePageCity(slot)
-        let sample = pageCity.flatMap(nativePageSample)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if let pageCity, let sample {
-                    hero(sample.value, showing: pageCity, location: slot == .location)
-                    if sample.value.source == RegularWeatherProvider.openMeteo.name {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 9) { openMeteoAttribution }
-                            VStack(alignment: .leading, spacing: 3) { openMeteoAttribution }
-                        }.font(.caption2).foregroundStyle(.white.opacity(0.85))
-                    }
-                    WeatherDashboard(report: sample.value, alerts: [], warningFetchedAt: nil, warningStale: false,
-                        hourly: nil, forecastLoading: true, air: nil, airNote: nil,
-                        openAlerts: {}, openHourly: {}, openMetrics: { _ in })
-                } else {
-                    VStack(spacing: 8) {
-                        Text(pageCity?.name ?? "当前位置").font(.largeTitle.weight(.medium))
-                        Text(slot == .location && pageCity == nil ? "切换后获取本地天气" : "切换后读取天气")
-                            .font(.subheadline).foregroundStyle(.white.opacity(0.78))
-                    }.frame(maxWidth: .infinity)
-                }
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 12)
-            .frame(maxWidth: 680).frame(maxWidth: .infinity)
-        }
-        // Nonselected slots are real native pages, but never animate particles or start weather work.
-        .accessibilityHidden(true)
+        let forecastAt = pageCity.flatMap(nativePageSample)?.fetchedAt
+        let hoursAt = pageCity.flatMap(nativeHoursSample)?.fetchedAt
+        let presentation = WeatherPagerPresentationKey(slot: slot, city: pageCity?.id,
+             provider: provider.rawValue, focus: focused,
+             weatherAt: focused ? forecastFetchedAt : forecastAt,
+             hourlyAt: focused ? selectedHoursAt : hoursAt,
+             focusedDetails: focused ? [
+                airReadout ?? "", failure ?? "", warningsError ?? "", String(loading),
+                String(detailRefreshing), String(needsWeatherKey), positioning.status, String(compactHero),
+                String(scenePhase == .active), String(sheet == nil), String(reduceMotion),
+                activeWarningTime?.timeIntervalSince1970.description ?? "",
+                selectedAir?.fetchedAt.timeIntervalSince1970.description ?? ""
+             ] : [])
+        return WeatherPagerContent(key: presentation) { AnyView(unifiedWeatherPage(slot)) }
     }
 
     private var pageIndex: Int { nativeDeck.slots.firstIndex(of: selectedNativeTab) ?? 0 }
@@ -739,7 +744,7 @@ private struct WeatherHome: View {
     private func applyBackground(icon: String?, moving: Bool) {
         let updated = backgroundTheme.receiving(icon, moving: moving)
         guard updated != backgroundTheme else { return }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) { backgroundTheme = updated }
+        backgroundTheme = updated
     }
 
     private func commitNativePage(_ page: WeatherNativeDeck.Slot) {
@@ -751,7 +756,6 @@ private struct WeatherHome: View {
         }
         compactHero = false
         failure = nil
-        hourlyPreview = nil
         switch page {
         case .location:
             usesLocation = true
@@ -762,6 +766,9 @@ private struct WeatherHome: View {
             savedCity = next
             SavedCity.save(next)
         }
+        let hours = nativeHoursSample(city)
+        hourlyPreview = hours?.value
+        selectedHoursAt = hours?.fetchedAt
         if let snapshot = nativePageSample(city) {
             var report = snapshot.value
             report.metrics = HybridStores.withAstronomy(report.metrics, city: city)
@@ -1090,7 +1097,9 @@ private struct WeatherHome: View {
         let token = UUID()
         flightToken = token; flightTarget = target
         if reportTarget != snapshotTarget {
-            forecast = nil; hourlyPreview = nil; forecastFetchedAt = nil
+            forecast = nil; forecastFetchedAt = nil
+            let cached = nativeHoursSample(selected)
+            hourlyPreview = cached?.value; selectedHoursAt = cached?.fetchedAt
             if reportTarget != nil { rescheduleBriefs() }
         }
         reportTarget = snapshotTarget
@@ -1119,7 +1128,11 @@ private struct WeatherHome: View {
                 snapshot.metrics = HybridStores.withAstronomy(snapshot.metrics, city: selected)
                 forecast = snapshot; forecastFetchedAt = lastForecast?.fetchedAt
             }
-            hourlyPreview = lastHours?.value
+            if let lastHours {
+                hourlyPreview = lastHours.value
+                selectedHoursAt = lastHours.fetchedAt
+                if nativeCacheKeys.contains(storeKey) { nativeHourCache[storeKey] = lastHours }
+            }
             var resolved = selected
             if regular.needsKey {
                 do { resolved.locationKey = try await WeatherAPI.chinaLocationID(selected, key: selectedKey) }
@@ -1152,8 +1165,11 @@ private struct WeatherHome: View {
                         if applies() { loading = false }
                     case .hours(let next):
                         if let next {
+                            let received = Date.now
                             hourlyPreview = next
-                            _ = await HybridStores.hours.write(storeKey, value: next)
+                            selectedHoursAt = received
+                            let fresh = await HybridStores.hours.write(storeKey, value: next, now: received)
+                            if applies(), nativeCacheKeys.contains(storeKey) { nativeHourCache[storeKey] = fresh }
                         }
                     }
                 }
@@ -1211,7 +1227,7 @@ private struct SystemWeatherPager: UIViewControllerRepresentable {
     let reduceMotion: Bool
     let onMoving: () -> Void
     let onSettled: (Slot) -> Void
-    let page: (Slot) -> AnyView
+    let page: (Slot) -> WeatherPagerContent
 
     func makeUIViewController(context: Context) -> SystemWeatherPagerController {
         let controller = SystemWeatherPagerController()
@@ -1378,12 +1394,72 @@ private final class SystemWeatherPagerController: UIViewController, UICollection
     }
 }
 
-private final class WeatherPagerCell: UICollectionViewCell {
-    private var host: UIHostingController<AnyView>?
+private struct StableWeatherBackdrop<Backdrop: View>: View {
+    let theme: String
+    let reduceMotion: Bool
+    let render: (String) -> Backdrop
+    @State private var base: String?
+    @State private var incoming: String?
+    @State private var opacity = 0.0
 
-    func show(_ root: AnyView, in parent: UIViewController) {
-        if let host { host.rootView = root; return }
-        let controller = UIHostingController(rootView: root)
+    var body: some View {
+        ZStack {
+            render(base ?? theme)
+            if let incoming { render(incoming).opacity(opacity) }
+        }
+        .task(id: theme) {
+            if base == nil || reduceMotion {
+                base = theme; incoming = nil; opacity = 0
+                return
+            }
+            guard base != theme else { incoming = nil; opacity = 0; return }
+            // The old gradient stays fully opaque. Only the incoming overlay animates,
+            // and the animation transaction is scoped to this background view.
+            incoming = theme
+            opacity = 0
+            try? await Task.sleep(for: .milliseconds(17))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.34)) { opacity = 1 }
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                base = theme; incoming = nil; opacity = 0
+            }
+        }
+    }
+}
+
+private struct WeatherPagerContent {
+    let key: WeatherPagerPresentationKey
+    let make: () -> AnyView
+}
+
+private final class WeatherPagerCellModel: ObservableObject {
+    @Published private(set) var rendered: AnyView?
+    private var renderedKey: WeatherPagerPresentationKey?
+
+    func apply(_ page: WeatherPagerContent) {
+        guard renderedKey != page.key else { return }
+        renderedKey = page.key
+        rendered = page.make()
+    }
+}
+
+private struct WeatherPagerCellRoot: View {
+    @ObservedObject var model: WeatherPagerCellModel
+    var body: some View { model.rendered }
+}
+
+private final class WeatherPagerCell: UICollectionViewCell {
+    private var host: UIHostingController<WeatherPagerCellRoot>?
+    private var model = WeatherPagerCellModel()
+
+    func show(_ page: WeatherPagerContent, in parent: UIViewController) {
+        model.apply(page)
+        guard host == nil else { return }
+        let controller = UIHostingController(rootView: WeatherPagerCellRoot(model: model))
         controller.safeAreaRegions = []
         host = controller
         backgroundColor = .clear
@@ -1411,6 +1487,7 @@ private final class WeatherPagerCell: UICollectionViewCell {
             host.removeFromParent()
         }
         host = nil
+        model = WeatherPagerCellModel()
     }
 }
 
