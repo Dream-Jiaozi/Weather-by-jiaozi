@@ -93,6 +93,26 @@ struct WeatherAlert: Identifiable, Codable, Sendable {
     var expiresAt: Date? = nil
     var issuedAt: Date? = nil
     var instruction: String? = nil
+    var eventName: String? = nil
+
+    var compactEventName: String {
+        let heading = " " + title.split(whereSeparator: \.isWhitespace).joined(separator: " ") + " "
+        let localized = eventName?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+        let hasChinese = { (text: String) in text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } }
+        if !localized.isEmpty && (hasChinese(localized) || !hasChinese(heading)) { return localized }
+        let raw = heading.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let publish = raw.range(of: "发布", options: .backwards) {
+            let left = raw[..<publish.lowerBound], right = raw[publish.upperBound...]
+            let event = right.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (left.contains("气象台") || left.contains("发布中心")) && !event.isEmpty { return event }
+        }
+        return raw
+    }
+
+    static func compactEventNames(_ alerts: [WeatherAlert]) -> [String] {
+        var seen = Set<String>()
+        return alerts.map(\.compactEventName).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
 }
 
 struct AirQualityCN: Codable, Sendable {

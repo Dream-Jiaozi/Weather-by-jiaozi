@@ -167,6 +167,7 @@ enum QWeatherAir {
 }
 
 struct QWeatherWarningBatch: Codable, Sendable {
+    static let cacheTTL: TimeInterval = 5 * 60
     let alerts: [WeatherAlert]
     let attributions: [String]
 
@@ -178,6 +179,8 @@ struct QWeatherWarningBatch: Codable, Sendable {
         struct Record: Decodable {
             struct Message: Decodable { let code: String?; let supersedes: [String]? }
             struct Color: Decodable { let code: String? }
+            struct Event: Decodable { let name: String? }
+            let eventType: Event?
             let id: String?
             let senderName: String?
             let issuedTime: String?
@@ -220,7 +223,8 @@ struct QWeatherWarningBatch: Codable, Sendable {
             let id = record.id.flatMap { $0.isEmpty ? nil : $0 } ?? ([title, source, record.issuedTime ?? ""].joined(separator: "|"))
             guard !removed.contains(id), seen.insert(id).inserted else { return nil }
             return WeatherAlert(id: id, title: title, source: source, detail: record.description ?? "",
-                                severity: record.color?.code, expiresAt: expires, issuedAt: issued, instruction: record.instruction)
+                                severity: record.color?.code, expiresAt: expires, issuedAt: issued,
+                                instruction: record.instruction, eventName: record.eventType?.name)
         }
         return Self(alerts: active, attributions: credits)
     }

@@ -1,13 +1,15 @@
 import SwiftUI
 
 struct DashboardOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
+    static let defaultValue: CGFloat = .greatestFiniteMagnitude
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 struct WeatherDashboard: View {
     let report: Forecast
     let alerts: [WeatherAlert]
+    let warningFetchedAt: Date?
+    let warningStale: Bool
     let hourly: HourlyWeatherReport?
     let forecastLoading: Bool
     let air: ModuleSnapshot<AirQualityCN>?
@@ -23,8 +25,8 @@ struct WeatherDashboard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let first = alerts.first { CompactWarningCard(title: first.title, count: alerts.count, action: openAlerts) }
+        VStack(alignment: .leading, spacing: 10) {
+            CompactWarningCard(alerts: alerts, fetchedAt: warningFetchedAt, stale: warningStale, action: openAlerts)
             QWeatherAirCard(sample: air, note: airNote) { openMetrics(.air) }
             hourlyRail
             if !report.days.isEmpty { week }
@@ -76,7 +78,7 @@ struct WeatherDashboard: View {
     }
 
     private var hourlyRail: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Button(action: openHourly) {
                 VStack(alignment: .leading, spacing: 5) {
                     cardHeading("天气状况", icon: "cloud.sun", link: true)
@@ -99,7 +101,7 @@ struct WeatherDashboard: View {
             }
             .scrollIndicators(.hidden)
         }
-        .padding(16).weatherPanel(radius: 23, snowLanding: true)
+        .padding(14).weatherPanel(radius: 21, snowLanding: true)
     }
 
     private func hourTile(_ item: HourItem) -> some View {
@@ -140,11 +142,11 @@ struct WeatherDashboard: View {
                     DashboardTemperatureTrack(low: day.low, high: day.high, floor: floor, top: top, now: current)
                     Text("\(day.high)°").fontWeight(.semibold).frame(minWidth: 31, alignment: .trailing)
                 }
-                .font(.subheadline).monospacedDigit().padding(.vertical, 9)
+                .font(.subheadline).monospacedDigit().padding(.vertical, 8)
                 .accessibilityElement(children: .combine)
             }
         }
-        .padding(16).weatherPanel(radius: 23, snowLanding: true)
+        .padding(14).weatherPanel(radius: 21, snowLanding: true)
     }
 
     private var wind: some View {
@@ -200,7 +202,7 @@ struct WeatherDashboard: View {
     private var tiles: some View {
         let speed = metrics.current
         let todayForecast = today?.values ?? [:]
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: type.isAccessibilitySize ? 1 : 2), spacing: 10) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: type.isAccessibilitySize ? 1 : 2), spacing: 8) {
             tile("日出日落", icon: "sun.horizon", group: .sky,
                  value: (today?.sunrise?.value ?? "—") + " / " + (today?.sunset?.value ?? "—"),
                  note: (today?.sunrise?.isLocalEstimate == true || today?.sunset?.isLocalEstimate == true) ? "本机估算 · 当地时间" : "地区当地时间", fallback: false)
@@ -240,9 +242,9 @@ struct WeatherDashboard: View {
         Button {
             openMetrics(group)
         } label: {
-            VStack(alignment: .leading, spacing: 9, content: content)
+            VStack(alignment: .leading, spacing: 8, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16).weatherPanel(radius: 23, snowLanding: true)
+                .padding(14).weatherPanel(radius: 21, snowLanding: true)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -351,31 +353,47 @@ private struct DashboardCompass: View {
 }
 
 struct CompactWarningCard: View {
-    let title: String
-    let count: Int
+    let alerts: [WeatherAlert]
+    let fetchedAt: Date?
+    let stale: Bool
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.subheadline).foregroundStyle(.yellow).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(count == 1 ? "气象预警" : "\(count) 条气象预警")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.yellow.opacity(0.92))
-                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+        if !alerts.isEmpty {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let active = alerts.filter { $0.expiresAt.map { $0 > context.date } ?? true }
+                if let first = active.first {
+                    let elapsed = fetchedAt.map { context.date.timeIntervalSince($0) }
+                    let fresh = !stale && elapsed.map { $0 >= 0 && $0 < QWeatherWarningBatch.cacheTTL } == true
+                    let names = WeatherAlert.compactEventNames(active).joined(separator: "、")
+                    Button(action: action) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.yellow).accessibilityHidden(true)
+                                Text(first.compactEventName).lineLimit(1)
+                                if active.count > 1 { Text("及其他 \(active.count - 1) 则").fixedSize(horizontal: true, vertical: false) }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right").font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.68)).accessibilityHidden(true)
+                            }.font(.subheadline.weight(.semibold))
+                            Text((fresh ? "警报生效中：" : "上次检查：") + names)
+                                .font(.footnote).lineLimit(1).foregroundStyle(.white.opacity(0.89))
+                            if !first.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(first.source).font(.caption2).lineLimit(1).foregroundStyle(.white.opacity(0.65))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .weatherPanel(radius: 19, snowLanding: true)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityHint("查看完整预警原文和来源")
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold)).foregroundStyle(.white.opacity(0.65)).accessibilityHidden(true)
             }
-            .frame(minHeight: 44)
-            .padding(.horizontal, 14).padding(.vertical, 5).weatherPanel(radius: 19, snowLanding: true)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("查看完整预警原文和来源")
     }
 }
 
@@ -462,7 +480,7 @@ struct QWeatherAirCard: View {
                 if let note { Text(note).font(.footnote).foregroundStyle(.white.opacity(0.78)) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16).weatherPanel(radius: 23, snowLanding: true)
+            .padding(14).weatherPanel(radius: 21, snowLanding: true)
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
         if let official = sample?.value.attributions.compactMap({ URL(string: $0) }).first(where: { url in

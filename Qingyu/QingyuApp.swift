@@ -113,7 +113,7 @@ private struct WelcomeScreen: View {
 private enum HybridStores {
     static let weather = WeatherModuleCache<Forecast>("qingyu-weathercn-forecast-v1")
     static let alerts = WeatherModuleCache<QWeatherWarningBatch>("qingyu-qweather-alerts-v1")
-    static let warningTTL: TimeInterval = 5 * 60
+    static let warningTTL = QWeatherWarningBatch.cacheTTL
     static let hours = WeatherModuleCache<HourlyWeatherReport>("qingyu-weathercn-hours-v1")
     static let air = WeatherModuleCache<AirQualityCN>("qingyu-qweather-air-v1")
     static let airTTL: TimeInterval = 60 * 60
@@ -197,6 +197,7 @@ private struct WeatherHome: View {
     @State private var hourlyTarget: HourlyTarget?
     @State private var metricSelection = MetricGroup.temperature
     @State private var detailRefreshing = false
+    @ScaledMetric(relativeTo: .largeTitle) private var heroTemperatureSize: CGFloat = 96
     @State private var compactHero = false
     @State private var hourlyPreview: HourlyWeatherReport?
     @State private var widgetRecipient: String?
@@ -243,6 +244,10 @@ private struct WeatherHome: View {
         return (alerts ?? []).filter { $0.expiresAt.map { $0 > .now } ?? true }
     }
 
+    private var activeWarningTime: Date? {
+        warningScope == alertRecordScope ? warningsFetchedAt : nil
+    }
+
     private var weatherKey: String { provider.apiKey(key) }
     private var needsWeatherKey: Bool { provider.needsKey && key.isEmpty }
 
@@ -267,16 +272,19 @@ private struct WeatherHome: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    GeometryReader { geometry in
-                        Color.clear.preference(key: DashboardOffsetKey.self, value: geometry.frame(in: .named("weather-home-scroll")).minY)
-                    }.frame(height: 0).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 10) {
                     if let forecast {
                         hero(forecast)
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: DashboardOffsetKey.self,
+                                        value: geometry.frame(in: .named("weather-home-scroll")).maxY)
+                                }.accessibilityHidden(true)
+                            }
                         if forecast.source == RegularWeatherProvider.openMeteo.name {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Link("天气数据：Open-Meteo", destination: RegularWeatherProvider.openMeteo.website)
-                                Link("数据许可：CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 9) { openMeteoAttribution }
+                                VStack(alignment: .leading, spacing: 3) { openMeteoAttribution }
                             }.font(.caption2).foregroundStyle(.white.opacity(0.85))
                         }
                     }
@@ -305,7 +313,8 @@ private struct WeatherHome: View {
                     }
 
                     if let forecast {
-                        WeatherDashboard(report: forecast, alerts: activeAlerts, hourly: hourlyPreview,
+                        WeatherDashboard(report: forecast, alerts: activeAlerts, warningFetchedAt: activeWarningTime,
+                                         warningStale: warningsError != nil, hourly: hourlyPreview,
                                          forecastLoading: detailRefreshing, air: selectedAir, airNote: airReadout,
                                          openAlerts: { sheet = .warnings }, openHourly: showHourly,
                                          openMetrics: openMetric)
@@ -314,7 +323,7 @@ private struct WeatherHome: View {
                             VStack(spacing: 12) {
                                 Text(city.name).font(.largeTitle)
                                 ProgressView("读取天气…").tint(.white)
-                            }.frame(maxWidth: .infinity).padding(.vertical, 48)
+                            }.frame(maxWidth: .infinity).padding(.vertical, 8)
                         } else if needsWeatherKey {
                             Button { sheet = .sources } label: {
                                 Label("配置中国天气 API Key", systemImage: "key")
@@ -323,9 +332,7 @@ private struct WeatherHome: View {
                         } else {
                             hourlyButton
                         }
-                        if let alert = activeAlerts.first {
-                            CompactWarningCard(title: alert.title, count: activeAlerts.count) { sheet = .warnings }
-                        }
+                        CompactWarningCard(alerts: activeAlerts, fetchedAt: activeWarningTime, stale: warningsError != nil) { sheet = .warnings }
                         QWeatherAirCard(sample: selectedAir, note: airReadout) { openMetric(.air) }
                         Button { openMetric(.sky) } label: {
                             Label("查看日出日落与月相 · 本机估算", systemImage: "sun.horizon")
@@ -335,13 +342,14 @@ private struct WeatherHome: View {
                     sourceFooter
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 18).padding(.vertical, 14)
+                .padding(.horizontal, 18)
+                .padding(.top, 10).padding(.bottom, 12)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
             .coordinateSpace(name: "weather-home-scroll")
-            .onPreferenceChange(DashboardOffsetKey.self) { top in
-                let next = top < (compactHero ? -151 : -176)
+            .onPreferenceChange(DashboardOffsetKey.self) { heroBottom in
+                let next = forecast != nil && heroBottom < (compactHero ? 62 : 48)
                 if next != compactHero {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { compactHero = next }
                 }
@@ -367,23 +375,21 @@ private struct WeatherHome: View {
                     .clipped().allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-            .toolbarBackground(compactHero && forecast != nil ? .visible : .hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .preferredColorScheme(.dark)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 1) {
-                        Text(city.name).font(.headline).lineLimit(1)
-                        if let current = forecast?.current {
-                            Text("\(current.temp)° | \(current.text)").font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                        }
+            .overlay(alignment: .top) {
+                if compactHero, let current = forecast?.current {
+                    VStack(spacing: 2) {
+                        Text(city.name).font(.headline).foregroundStyle(.white).lineLimit(1)
+                        Text("\(current.temp)° | \(current.text)").font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                     }
-                    .opacity(compactHero && forecast != nil ? 1 : 0)
-                    .accessibilityHidden(!compactHero || forecast == nil)
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
+                    .allowsHitTesting(false)
                     .accessibilityElement(children: .combine)
+                    .transition(reduceMotion ? .identity : .opacity)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { dashboardDock }
@@ -806,9 +812,15 @@ private struct WeatherHome: View {
         await request.value
     }
 
+    @ViewBuilder
+    private var openMeteoAttribution: some View {
+        Link("天气数据：Open-Meteo", destination: RegularWeatherProvider.openMeteo.website)
+        Link("数据许可：CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+    }
+
     private func hero(_ report: Forecast) -> some View {
         let now = report.current
-        return VStack(spacing: 3) {
+        return VStack(spacing: 2) {
             if showingLocation {
                 Label("当前位置", systemImage: "location.fill")
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
@@ -819,7 +831,7 @@ private struct WeatherHome: View {
                 Text(city.region).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.76))
             }
             Text("\(now.temp)°")
-                .font(.system(size: 100, weight: .ultraLight)).monospacedDigit()
+                .font(.system(size: min(heroTemperatureSize, 160), weight: .ultraLight)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6).accessibilityLabel("气温 \(now.temp) 摄氏度")
             Label { Text(now.text) } icon: {
                 Image(systemName: symbol(now.icon)).symbolRenderingMode(.multicolor).accessibilityHidden(true)
@@ -827,10 +839,10 @@ private struct WeatherHome: View {
             .font(.title3.weight(.semibold))
             if let first = report.days.first(where: { $0.date == DashboardCalendar.dayKey(.now) }) {
                 Text("最高 \(first.high)°   最低 \(first.low)°")
-                    .font(.headline).foregroundStyle(.white.opacity(0.92)).monospacedDigit().padding(.top, 4)
+                    .font(.headline).foregroundStyle(.white.opacity(0.92)).monospacedDigit().padding(.top, 2)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 278).padding(.top, 36).padding(.bottom, 36)
+        .frame(maxWidth: .infinity, alignment: .top).padding(.bottom, 4)
         .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 5)
     }
 

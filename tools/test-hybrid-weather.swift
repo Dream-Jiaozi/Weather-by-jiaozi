@@ -57,7 +57,7 @@ enum HybridTests {
            {"id":"cancel","messageType":{"code":"cancel","supersedes":["old"]},"effectiveTime":"2026-12-08T12:00+08:00"},
            {"id":"old","headline":"已取消","effectiveTime":"2026-12-08T03:00Z"},
            {"id":"before-update","headline":"已替代","effectiveTime":"2026-12-08T03:00Z"},
-           {"id":"replacement","headline":"暴雪橙色预警","senderName":"某市气象台","description":"原文第一行。\n原文第二行。",
+           {"id":"replacement","headline":"暴雪橙色预警","eventType":{"name":"暴雪"},"senderName":"某市气象台","description":"原文第一行。\n原文第二行。",
             "instruction":"官方指引","issuedTime":"2026-12-08T11:30+08:00","expireTime":"2026-12-08T14:20+08:00",
             "color":{"code":"orange"},"messageType":{"code":"update","supersedes":["before-update"]}},
            {"id":"future","headline":"未生效","effectiveTime":"2026-12-08T16:00+08:00"},
@@ -71,6 +71,10 @@ enum HybridTests {
         assert(alert.source == "某市气象台" && alert.detail == "原文第一行。\n原文第二行。")
         assert(alert.issuedAt != nil && alert.expiresAt != nil && alert.severity == "orange" && alert.instruction == "官方指引")
         assert(warningBatch.attributions.count == 2)
+        assert(alert.compactEventName == "暴雪")
+        let cachedAlert = WeatherAlert(id: "cached", title: "某市气象台发布寒潮蓝色预警", source: "某市气象台", detail: "原文", eventName: "Cold Wave")
+        assert(cachedAlert.compactEventName == "寒潮蓝色预警")
+        assert(WeatherAlert.compactEventNames([alert, cachedAlert, alert]) == ["暴雪", "寒潮蓝色预警"])
         let zeroResponse = try QWeatherWarningBatch.decode(Data(#"{"metadata":{"zeroResult":true,"attributions":["official"]}}"#.utf8))
         assert(zeroResponse.alerts.isEmpty && zeroResponse.attributions == ["official"])
         assert((try? QWeatherWarningBatch.decode(Data(#"{"metadata":{}}"#.utf8))) == nil)
