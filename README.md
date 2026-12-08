@@ -1,8 +1,5 @@
 # Weather-by-jiaozi
-这是一个iOS版本基于swiftUI，安卓版本基于metrial3的天气项目
-已有feture:
-支持调用中国天气网的API端口查询weather
-可根据设备位置自动更新
+这是一个iOS版本基于swiftUI，安卓版本类似Apple天气的开源项目
 首页默认优先显示当前位置天气；允许「使用 App 期间」定位后生效。华风爱科模式额外展示当前预警。
 如何使用？
 1:打开https://platform.weathercn.com/
