@@ -44,3 +44,10 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           script: python3 tools/test-android-15-insets.py
+      - name: Collect end-of-scroll screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-15-navigation-screenshots
+          path: android-15-screenshots/*.png
+          if-no-files-found: ignore

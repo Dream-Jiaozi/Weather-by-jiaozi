@@ -1,5 +1,6 @@
 """Check Android 15 immersive gestures and protected three-button scrolling."""
 import re
+from pathlib import Path
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -37,6 +38,9 @@ adb('install', '-r', 'android/app/build/outputs/apk/debug/app-debug.apk')
 (width, height), density = size_and_density()
 assert height > width
 safe_pixels = round(28 * density / 160)
+screenshot_dir = Path('android-15-screenshots')
+screenshot_dir.mkdir(exist_ok=True)
+adb('shell', 'cmd', 'uimode', 'night', 'yes')
 for navigation in ('gestural', 'threebutton'):
     overlay = f'com.android.internal.systemui.navbar.{navigation}'
     adb('shell', 'cmd', 'overlay', 'enable-exclusive', '--category', overlay)
@@ -58,6 +62,9 @@ for navigation in ('gestural', 'threebutton'):
     tree = ET.fromstring(adb('shell', 'cat', '/sdcard/qingyu-a15.xml'))
     footer = next((n for n in tree.iter('node') if n.get('package') == PKG and n.get('text', '').startswith('数据：')), None)
     assert footer is not None, 'weather list footer must remain reachable after scrolling'
+    (screenshot_dir / f'{navigation}-dark-end.png').write_bytes(
+        subprocess.check_output(['adb', 'exec-out', 'screencap', '-p'], timeout=15)
+    )
     foot = tuple(map(int, re.findall(r'\d+', footer.attrib['bounds'])))
     assert foot[-1] <= height - safe_pixels + 2, (navigation, foot, height, safe_pixels)
     mode = "edge-to-edge viewport" if navigation == "gestural" else "safe viewport"

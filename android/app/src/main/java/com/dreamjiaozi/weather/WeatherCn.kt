@@ -51,8 +51,9 @@ internal object WeatherCn {
                         !english.contains("expired",true) && !chinese.contains("解除") && !chinese.contains("取消")
                 }
                 if(areas.isNotEmpty() && active==null) return@mapNotNull null
-                WeatherAlert(title,listOf(active?.optString("Summary"),item.optString("Source")).filterNotNull()
-                    .filter(String::isNotBlank).joinToString("\n"))
+                val summary = active?.optString("Summary").orEmpty()
+                val detail = alertDetail(summary, active?.optLong("EpochEndTime",0) ?: 0, item.optString("Source"))
+                WeatherAlert(title,detail)
             }.take(8)
     }
     internal fun parse(n:JSONObject,d:JSONObject):Forecast {

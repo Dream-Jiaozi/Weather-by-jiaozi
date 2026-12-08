@@ -33,16 +33,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -172,7 +168,7 @@ private fun WeatherScreen(activity: ComponentActivity) {
                     }
                 }
                 Column(Modifier.weight(1f).padding(start=4.dp)) {
-                    Text("晴屿天气",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+                    Text("晴屿天气",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold, color=scheme.onSurface)
                     Text("中国城市天气",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box {
@@ -203,22 +199,8 @@ private fun WeatherScreen(activity: ComponentActivity) {
             gestures.calculateBottomPadding(), taps.calculateBottomPadding(), gestureFloor)
         val immersive = Build.VERSION.SDK_INT >= 29 && !sideNavigation && taps.calculateBottomPadding() < 32.dp
         val listState = rememberLazyListState()
-        val fadeMask = if (immersive && bottomClearance > 0.dp) {
-            Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithCache {
-                    // Fade the list itself, not a solid slab over the app.
-                    // The sky stays continuous behind the transparent gesture bar.
-                    val bottomPx = bottomClearance.toPx()
-                    val endY = (size.height - bottomPx * .58f).coerceAtLeast(1f)
-                    val startY = (size.height - bottomPx - 22.dp.toPx()).coerceIn(0f, endY - 1f)
-                    val fade = Brush.verticalGradient(listOf(Color.White, Color.Transparent),
-                        startY = startY, endY = endY)
-                    onDrawWithContent {
-                        drawContent()
-                        drawRect(fade, blendMode = BlendMode.DstIn)
-                    }
-                }
-        } else Modifier
+        // The sky and gesture-mode scroll viewport draw edge to edge, with no
+        // app scrim or fade. A scroll-end inset keeps the final row reachable.
         Box(Modifier.fillMaxSize().padding(
             start = maxOf(inset.calculateStartPadding(direction), nav.calculateStartPadding(direction)),
             top = inset.calculateTopPadding(),
@@ -228,8 +210,8 @@ private fun WeatherScreen(activity: ComponentActivity) {
         PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,modifier=Modifier.fillMaxSize()) {
         LazyColumn(state=listState,
             contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,
-                bottom=if (immersive) bottomClearance + 26.dp else 14.dp),
-            modifier=Modifier.fillMaxSize().then(fadeMask).semantics { testTagsAsResourceId = true }.testTag("qingyu-weather-viewport"),
+                bottom=if (immersive) bottomClearance + 14.dp else 14.dp),
+            modifier=Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("qingyu-weather-viewport"),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             item {
                 if(useLocation && locatedCity == null) {
