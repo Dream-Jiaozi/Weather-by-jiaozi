@@ -1,14 +1,5 @@
 import SwiftUI
 
-final class WeatherHourlySwipeGuard {
-    var frame = CGRect.null
-}
-
-struct HourlySwipeBoundsKey: PreferenceKey {
-    static let defaultValue: CGRect = .null
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
-}
-
 struct DashboardOffsetKey: PreferenceKey {
     static let defaultValue: CGFloat = .greatestFiniteMagnitude
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
@@ -109,12 +100,6 @@ struct WeatherDashboard: View {
                 }
             }
             .scrollIndicators(.hidden)
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: HourlySwipeBoundsKey.self,
-                        value: geometry.frame(in: .named("weather-deck")))
-                }.accessibilityHidden(true)
-            }
         }
         .padding(14).weatherPanel(radius: 21, snowLanding: true)
     }

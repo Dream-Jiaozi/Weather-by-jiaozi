@@ -277,13 +277,7 @@ private struct WeatherHome: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var showProvenance = false
     @State private var deckCities = SavedCity.deck()
-    @State private var hourlySwipeGuard = WeatherHourlySwipeGuard()
-    @GestureState private var deckGestureLive = false
-    @State private var deckDragX: CGFloat = 0
-    @State private var deckDragMode: WeatherPageDeck.Axis?
-    @State private var deckPreview: Int?
-    @State private var deckSettling = false
-    @State private var deckCache: [String: ModuleSnapshot<Forecast>] = [:]
+    @State private var nativePageCache: [String: ModuleSnapshot<Forecast>] = [:]
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
     @State private var savedCity = SavedCity.load()
@@ -398,160 +392,24 @@ private struct WeatherHome: View {
 
     var body: some View {
         NavigationStack {
-            GeometryReader { viewport in
-                ZStack {
-                    if let deckPreview {
-                        let direction: CGFloat = deckPreview > pageIndex ? 1 : -1
-                        deckNeighbor(deckPreview)
-                            .frame(width: viewport.size.width, height: viewport.size.height, alignment: .top)
-                            .offset(x: deckDragX + direction * viewport.size.width)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                    ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if let forecast {
-                        hero(forecast)
-                            .background {
-                                GeometryReader { geometry in
-                                    Color.clear.preference(key: DashboardOffsetKey.self,
-                                        value: geometry.frame(in: .named("weather-home-scroll")).maxY)
-                                }.accessibilityHidden(true)
-                            }
-                        if forecast.source == RegularWeatherProvider.openMeteo.name {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 9) { openMeteoAttribution }
-                                VStack(alignment: .leading, spacing: 3) { openMeteoAttribution }
-                            }.font(.caption2).foregroundStyle(.white.opacity(0.85))
-                        }
-                    }
-                    if usesLocation && !showingLocation {
-                        Label(positioning.status, systemImage: "location")
-                            .font(.footnote).padding(12).weatherPanel(radius: 16)
-                            .accessibilityElement(children: .combine)
-                    }
-                    if let failure {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label(forecast == nil ? "暂时没取到天气" : "刷新失败，仍显示上次数据", systemImage: "exclamationmark.circle")
-                                .font(.headline)
-                            Text(failure).font(.subheadline).foregroundStyle(.secondary)
-                            HStack {
-                                Button("重试") { revision += 1 }.buttonStyle(.bordered).disabled(loading)
-                                if provider == .openMeteo {
-                                    Link("在浏览器测试", destination: URL(string: "https://api.open-meteo.com/v1/forecast?latitude=39.90&longitude=116.41&current=temperature_2m")!)
-                                        .font(.footnote)
-                                        .accessibilityHint("用示例城市测试能否连接 Open-Meteo")
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(17)
-                        .weatherPanel(radius: 23)
-                    }
-
-                    if let forecast {
-                        WeatherDashboard(report: forecast, alerts: activeAlerts, warningFetchedAt: activeWarningTime,
-                                         warningStale: warningsError != nil, hourly: hourlyPreview,
-                                         forecastLoading: detailRefreshing, air: selectedAir, airNote: airReadout,
-                                         openAlerts: { sheet = .warnings }, openHourly: showHourly,
-                                         openMetrics: openMetric)
-                    } else {
-                        if loading && !needsWeatherKey {
-                            VStack(spacing: 12) {
-                                Text(city.name).font(.largeTitle)
-                                ProgressView("读取天气…").tint(.white)
-                            }.frame(maxWidth: .infinity).padding(.vertical, 8)
-                        } else if needsWeatherKey {
-                            Button { sheet = .sources } label: {
-                                Label("配置中国天气 API Key", systemImage: "key")
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
-                            }.buttonStyle(.plain)
+            TabView(selection: selectedNativeTabBinding) {
+                ForEach(nativeDeck.slots, id: \.self) { slot in
+                    Group {
+                        if slot == selectedNativeTab {
+                            nativeLivePage
                         } else {
-                            hourlyButton
+                            nativeCachedPage(slot)
                         }
-                        CompactWarningCard(alerts: activeAlerts, fetchedAt: activeWarningTime, stale: warningsError != nil) { sheet = .warnings }
-                        QWeatherAirCard(sample: selectedAir, note: airReadout) { openMetric(.air) }
-                        Button { openMetric(.sky) } label: {
-                            Label("查看日出日落与月相 · 本机估算", systemImage: "sun.horizon")
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
-                        }.buttonStyle(.plain)
                     }
-                    sourceFooter
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 18)
-                .padding(.top, 10).padding(.bottom, 12)
-                .frame(maxWidth: 680)
-                .frame(maxWidth: .infinity)
-            }
-            .id(usesLocation ? "current-location" : savedCity.id)
-            .coordinateSpace(name: "weather-home-scroll")
-            .onPreferenceChange(HourlySwipeBoundsKey.self) { hourlySwipeGuard.frame = $0 }
-            .onPreferenceChange(DashboardOffsetKey.self) { heroBottom in
-                let next = forecast != nil && heroBottom < (compactHero ? 62 : 48)
-                if next != compactHero {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { compactHero = next }
+                    .tag(slot)
                 }
             }
-            .scrollBounceBehavior(.always)
-            .refreshable { await refreshBoth() }
-            .backgroundPreferenceValue(WeatherSurfaceBounds.self) { anchors in
-                if let kind = forecast?.current.icon, ["rain", "storm", "snow"].contains(kind) {
-                    GeometryReader { proxy in
-                        WeatherParticles(kind: kind, surfaces: anchors.map { proxy[$0] }, layer: .sky,
-                                         running: scenePhase == .active && sheet == nil)
-                    }
-                    .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
-            .overlayPreferenceValue(WeatherSurfaceBounds.self) { anchors in
-                if forecast?.current.icon == "snow" {
-                    GeometryReader { proxy in
-                        WeatherParticles(kind: "snow", surfaces: anchors.map { proxy[$0] }, layer: .cardRims,
-                                         running: scenePhase == .active && sheet == nil)
-                    }
-                    .clipped().allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .background(backdrop.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .preferredColorScheme(.dark)
-            .overlay(alignment: .top) {
-                if compactHero, let current = forecast?.current {
-                    VStack(spacing: 2) {
-                        Text(city.name).font(.headline).foregroundStyle(.white).lineLimit(1)
-                        Text("\(current.temp)° | \(current.text)").font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
-                    .allowsHitTesting(false)
-                    .accessibilityElement(children: .combine)
-                    .transition(reduceMotion ? .identity : .opacity)
-                }
-            }
-                    .offset(x: deckDragX)
-                    .allowsHitTesting(!deckSettling)
-                }
-                .frame(width: viewport.size.width, height: viewport.size.height)
-                .clipped()
-                .contentShape(Rectangle())
-                .coordinateSpace(name: "weather-deck")
-                .simultaneousGesture(deckGesture(width: viewport.size.width))
-            }
-            .onChange(of: deckGestureLive) { _, live in
-                if !live {
-                    // Give onEnded its normal opportunity before treating a touch-system reset as cancellation.
-                    Task { @MainActor in
-                        await Task.yield()
-                        if !deckGestureLive && !deckSettling && deckDragMode != nil {
-                            settleDeck(to: nil, width: 0)
-                        }
-                    }
-                }
-            }
-            .background(backdrop.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) { dashboardDock.allowsHitTesting(!deckSettling) }
-            .task(id: deckPreviewKeys) { await warmDeckPreviews() }
+            .task(id: nativeCacheKeys) { await refreshNativePageCache() }
+            .safeAreaInset(edge: .bottom, spacing: 0) { dashboardDock }
             .alert("华风爱科小组件授权", isPresented: $showWidgetGrant) {
                 if WeatherKey.read().isEmpty {
                     Button("填写 Key") { sheet = .sources }
@@ -645,6 +503,129 @@ private struct WeatherHome: View {
         }
     }
 
+    private var nativeLivePage: some View {
+        ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let forecast {
+                        hero(forecast)
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: DashboardOffsetKey.self,
+                                        value: geometry.frame(in: .named("weather-home-scroll")).maxY)
+                                }.accessibilityHidden(true)
+                            }
+                        if forecast.source == RegularWeatherProvider.openMeteo.name {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 9) { openMeteoAttribution }
+                                VStack(alignment: .leading, spacing: 3) { openMeteoAttribution }
+                            }.font(.caption2).foregroundStyle(.white.opacity(0.85))
+                        }
+                    }
+                    if usesLocation && !showingLocation {
+                        Label(positioning.status, systemImage: "location")
+                            .font(.footnote).padding(12).weatherPanel(radius: 16)
+                            .accessibilityElement(children: .combine)
+                    }
+                    if let failure {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(forecast == nil ? "暂时没取到天气" : "刷新失败，仍显示上次数据", systemImage: "exclamationmark.circle")
+                                .font(.headline)
+                            Text(failure).font(.subheadline).foregroundStyle(.secondary)
+                            HStack {
+                                Button("重试") { revision += 1 }.buttonStyle(.bordered).disabled(loading)
+                                if provider == .openMeteo {
+                                    Link("在浏览器测试", destination: URL(string: "https://api.open-meteo.com/v1/forecast?latitude=39.90&longitude=116.41&current=temperature_2m")!)
+                                        .font(.footnote)
+                                        .accessibilityHint("用示例城市测试能否连接 Open-Meteo")
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(17)
+                        .weatherPanel(radius: 23)
+                    }
+
+                    if let forecast {
+                        WeatherDashboard(report: forecast, alerts: activeAlerts, warningFetchedAt: activeWarningTime,
+                                         warningStale: warningsError != nil, hourly: hourlyPreview,
+                                         forecastLoading: detailRefreshing, air: selectedAir, airNote: airReadout,
+                                         openAlerts: { sheet = .warnings }, openHourly: showHourly,
+                                         openMetrics: openMetric)
+                    } else {
+                        if loading && !needsWeatherKey {
+                            VStack(spacing: 12) {
+                                Text(city.name).font(.largeTitle)
+                                ProgressView("读取天气…").tint(.white)
+                            }.frame(maxWidth: .infinity).padding(.vertical, 8)
+                        } else if needsWeatherKey {
+                            Button { sheet = .sources } label: {
+                                Label("配置中国天气 API Key", systemImage: "key")
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
+                            }.buttonStyle(.plain)
+                        } else {
+                            hourlyButton
+                        }
+                        CompactWarningCard(alerts: activeAlerts, fetchedAt: activeWarningTime, stale: warningsError != nil) { sheet = .warnings }
+                        QWeatherAirCard(sample: selectedAir, note: airReadout) { openMetric(.air) }
+                        Button { openMetric(.sky) } label: {
+                            Label("查看日出日落与月相 · 本机估算", systemImage: "sun.horizon")
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
+                        }.buttonStyle(.plain)
+                    }
+                    sourceFooter
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .padding(.top, 10).padding(.bottom, 12)
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+            }
+            .id(usesLocation ? "current-location" : savedCity.id)
+            .coordinateSpace(name: "weather-home-scroll")
+            .onPreferenceChange(DashboardOffsetKey.self) { heroBottom in
+                let next = forecast != nil && heroBottom < (compactHero ? 62 : 48)
+                if next != compactHero {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { compactHero = next }
+                }
+            }
+            .scrollBounceBehavior(.always)
+            .refreshable { await refreshBoth() }
+            .backgroundPreferenceValue(WeatherSurfaceBounds.self) { anchors in
+                if let kind = forecast?.current.icon, ["rain", "storm", "snow"].contains(kind) {
+                    GeometryReader { proxy in
+                        WeatherParticles(kind: kind, surfaces: anchors.map { proxy[$0] }, layer: .sky,
+                                         running: scenePhase == .active && sheet == nil)
+                    }
+                    .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .background(backdrop.ignoresSafeArea())
+            .overlayPreferenceValue(WeatherSurfaceBounds.self) { anchors in
+                if forecast?.current.icon == "snow" {
+                    GeometryReader { proxy in
+                        WeatherParticles(kind: "snow", surfaces: anchors.map { proxy[$0] }, layer: .cardRims,
+                                         running: scenePhase == .active && sheet == nil)
+                    }
+                    .clipped().allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .top) {
+                if compactHero, let current = forecast?.current {
+                    VStack(spacing: 2) {
+                        Text(city.name).font(.headline).foregroundStyle(.white).lineLimit(1)
+                        Text("\(current.temp)° | \(current.text)").font(.caption.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .combine)
+                    .transition(reduceMotion ? .identity : .opacity)
+                }
+            }
+    }
+
     private func showHourly() {
         hourlyTarget = HourlyTarget(city: city, key: weatherKey, provider: provider, preview: hourlyPreview)
         sheet = .hourly
@@ -659,10 +640,89 @@ private struct WeatherHome: View {
         }.buttonStyle(.plain)
     }
 
-    private var pageIndex: Int {
-        if usesLocation { return 0 }
-        return (deckCities.firstIndex { $0.id == savedCity.id } ?? 0) + 1
+
+    private var nativeDeck: WeatherNativeDeck { WeatherNativeDeck(savedIDs: deckCities.map(\.id)) }
+    private var selectedNativeTab: WeatherNativeDeck.Slot {
+        nativeDeck.selection(usesLocation: usesLocation, savedID: savedCity.id)
     }
+
+    private var selectedNativeTabBinding: Binding<WeatherNativeDeck.Slot> {
+        Binding(get: { selectedNativeTab }, set: { requested in
+            guard let index = nativeDeck.selectionChange(from: selectedNativeTab, to: requested) else { return }
+            selectPage(index)
+        })
+    }
+
+    private func nativePageCity(_ slot: WeatherNativeDeck.Slot) -> City? {
+        switch slot {
+        case .location: return positioning.city
+        case .saved(let id): return deckCities.first { $0.id == id }
+        }
+    }
+
+    private func nativeCacheKey(_ city: City) -> String {
+        HybridStores.cacheKey(provider.cacheFields(cityID: city.id, chinaKey: weatherKey))
+    }
+
+    private var nativeCacheKeys: [String] {
+        nativeDeck.slots.compactMap(nativePageCity).map(nativeCacheKey)
+    }
+
+    private func nativePageSample(_ city: City) -> ModuleSnapshot<Forecast>? {
+        guard let sample = nativePageCache[nativeCacheKey(city)],
+              sample.fresh(at: .now, ttl: 12 * 3600) else { return nil }
+        return sample
+    }
+
+    @MainActor private func refreshNativePageCache() async {
+        let keys = Set(nativeCacheKeys)
+        var next = nativePageCache.filter { keys.contains($0.key) }
+        for cacheKey in keys {
+            if let cached = await HybridStores.weather.read(cacheKey, maxAge: 12 * 3600) {
+                next[cacheKey] = cached
+            }
+        }
+        guard !Task.isCancelled, keys == Set(nativeCacheKeys) else { return }
+        for (key, value) in nativePageCache where keys.contains(key) {
+            if next[key].map({ $0.fetchedAt < value.fetchedAt }) ?? true { next[key] = value }
+        }
+        nativePageCache = next
+    }
+
+    private func nativeCachedPage(_ slot: WeatherNativeDeck.Slot) -> some View {
+        let pageCity = nativePageCity(slot)
+        let sample = pageCity.flatMap(nativePageSample)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if let pageCity, let sample {
+                    hero(sample.value, showing: pageCity, location: slot == .location)
+                    if sample.value.source == RegularWeatherProvider.openMeteo.name {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 9) { openMeteoAttribution }
+                            VStack(alignment: .leading, spacing: 3) { openMeteoAttribution }
+                        }.font(.caption2).foregroundStyle(.white.opacity(0.85))
+                    }
+                    WeatherDashboard(report: sample.value, alerts: [], warningFetchedAt: nil, warningStale: false,
+                        hourly: nil, forecastLoading: true, air: nil, airNote: nil,
+                        openAlerts: {}, openHourly: {}, openMetrics: { _ in })
+                } else {
+                    VStack(spacing: 8) {
+                        Text(pageCity?.name ?? "当前位置").font(.largeTitle.weight(.medium))
+                        Text(slot == .location && pageCity == nil ? "切换后获取本地天气" : "切换后读取天气")
+                            .font(.subheadline).foregroundStyle(.white.opacity(0.78))
+                    }.frame(maxWidth: .infinity)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 12)
+            .frame(maxWidth: 680).frame(maxWidth: .infinity)
+        }
+        // Nonselected slots are real native pages, but never animate particles or start weather work.
+        .background(weatherBackdrop(sample?.value.current.icon ?? "cloud").ignoresSafeArea())
+        .accessibilityHidden(true)
+    }
+
+    private var pageIndex: Int { nativeDeck.slots.firstIndex(of: selectedNativeTab) ?? 0 }
 
     private func selectCity(_ next: City) {
         let pending = SavedCity.add(next, to: deckCities)
@@ -677,132 +737,26 @@ private struct WeatherHome: View {
     }
 
     private func selectPage(_ index: Int, forceLocation: Bool = false) {
-        guard index >= 0, index <= deckCities.count else { return }
-        if index == 0 {
-            if reduceMotion { usesLocation = true; compactHero = false }
-            else { withAnimation(.easeInOut(duration: 0.20)) { usesLocation = true; compactHero = false } }
+        guard nativeDeck.slots.indices.contains(index) else { return }
+        let previous = selectedNativeTab
+        let requested = nativeDeck.slots[index]
+        switch requested {
+        case .location:
+            if requested != previous {
+                // The native pager owns the animation; don't attach SwiftUI transitions to its content.
+                usesLocation = true
+                compactHero = false
+            }
             positioning.refresh(ask: true, force: forceLocation)
-        } else if index != pageIndex {
-            selectCity(deckCities[index - 1])
+        case .saved:
+            if requested != previous, let next = nativePageCity(requested) { selectCity(next) }
         }
-    }
-
-
-    private func deckCity(_ index: Int) -> City? {
-        if index == 0 { return positioning.city }
-        return deckCities.indices.contains(index - 1) ? deckCities[index - 1] : nil
-    }
-
-    private func deckCacheKey(_ city: City) -> String {
-        HybridStores.cacheKey(provider.cacheFields(cityID: city.id, chinaKey: weatherKey))
-    }
-
-    private func freshDeckSnapshot(_ city: City) -> ModuleSnapshot<Forecast>? {
-        guard let sample = deckCache[deckCacheKey(city)],
-              sample.fresh(at: .now, ttl: 12 * 3600) else { return nil }
-        return sample
-    }
-
-    private var deckPreviewKeys: [String] {
-        [pageIndex - 1, pageIndex + 1].compactMap(deckCity).map(deckCacheKey)
-    }
-
-    @MainActor private func warmDeckPreviews() async {
-        for cacheKey in deckPreviewKeys {
-            guard !Task.isCancelled else { return }
-            if let sample = await HybridStores.weather.read(cacheKey, maxAge: 12 * 3600), !Task.isCancelled {
-                deckCache[cacheKey] = sample
-            }
-        }
-    }
-
-    @ViewBuilder private func deckNeighbor(_ index: Int) -> some View {
-        let target = deckCity(index)
-        let snapshot = target.flatMap { freshDeckSnapshot($0) }
-        ZStack(alignment: .top) {
-            if let snapshot {
-                weatherBackdrop(snapshot.value.current.icon)
-                if let target {
-                    VStack(spacing: 10) {
-                        hero(snapshot.value, showing: target, location: index == 0)
-                        if snapshot.value.source == RegularWeatherProvider.openMeteo.name {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 9) { openMeteoAttribution }
-                                VStack(alignment: .leading, spacing: 3) { openMeteoAttribution }
-                            }.font(.caption2).foregroundStyle(.white.opacity(0.85))
-                        }
-                        WeatherDashboard(report: snapshot.value, alerts: [], warningFetchedAt: nil,
-                                         warningStale: false, hourly: nil, forecastLoading: false,
-                                         air: nil, airNote: nil, openAlerts: {}, openHourly: {}, openMetrics: { _ in })
-                    }.padding(.horizontal, 18).padding(.top, 10)
-                     .frame(maxWidth: 680)
-                }
-            } else {
-                weatherBackdrop("cloud")
-                VStack(spacing: 8) {
-                    Text(target?.name ?? "当前位置").font(.largeTitle.weight(.medium))
-                    Text(index == 0 && target == nil ? "切换后获取本地天气" : "切换后读取天气")
-                        .font(.subheadline).foregroundStyle(.white.opacity(0.78))
-                }.padding(.horizontal, 18).padding(.top, 10)
-            }
-        }
-        .foregroundStyle(.white)
-    }
-
-    private func deckGesture(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 11, coordinateSpace: .named("weather-deck"))
-            .updating($deckGestureLive) { _, active, _ in active = true }
-            .onChanged { drag in
-                guard !deckSettling else { return }
-                let dx = Double(drag.translation.width), dy = Double(drag.translation.height)
-                if deckDragMode == nil {
-                    deckDragMode = WeatherPageDeck.axis(dx: dx, dy: dy,
-                        overHourly: hourlySwipeGuard.frame.contains(drag.startLocation))
-                }
-                guard deckDragMode == .horizontal, !reduceMotion else { return }
-                deckPreview = WeatherPageDeck.neighbor(from: pageIndex, count: deckCities.count + 1, dx: dx)
-                deckDragX = CGFloat(WeatherPageDeck.offset(dx: dx, width: Double(width), hasNeighbor: deckPreview != nil))
-            }
-            .onEnded { drag in
-                guard !deckSettling else { return }
-                let target = deckDragMode == .horizontal ? WeatherPageDeck.snapDestination(
-                    from: pageIndex, count: deckCities.count + 1, dx: Double(drag.translation.width),
-                    predicted: Double(drag.predictedEndTranslation.width), width: Double(width)) : nil
-                settleDeck(to: target, width: width)
-            }
-    }
-
-    private func settleDeck(to target: Int?, width: CGFloat) {
-        deckDragMode = nil
-        guard !reduceMotion else {
-            deckDragX = 0; deckPreview = nil
-            if let target { selectPage(target) }
-            return
-        }
-        guard deckDragX != 0 || target != nil else { deckPreview = nil; return }
-        deckSettling = true
-        if let target { deckPreview = target }
-        let end = target.map { $0 > pageIndex ? -width : width } ?? 0
-        withAnimation(.spring(duration: 0.30, bounce: target == nil ? 0.16 : 0.02), completionCriteria: .logicallyComplete) {
-            deckDragX = end
-        } completion: {
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                if let target {
-                    selectPage(target)
-                    // Prime the displayed city from the same verified cache used by its drag preview.
-                    // Only the ordinary selected-page task is allowed to issue a request.
-                    if let sample = freshDeckSnapshot(city) {
-                        var report = sample.value
-                        report.metrics = HybridStores.withAstronomy(report.metrics, city: city)
-                        reportTarget = LoadID(city, weatherKey, provider, 0)
-                        forecast = report; forecastFetchedAt = sample.fetchedAt
-                        hourlyPreview = nil; failure = nil
-                    }
-                }
-                deckDragX = 0; deckPreview = nil; deckSettling = false
-            }
+        if requested != previous, let snapshot = nativePageSample(city) {
+            var report = snapshot.value
+            report.metrics = HybridStores.withAstronomy(report.metrics, city: city)
+            reportTarget = LoadID(city, weatherKey, provider, 0)
+            forecast = report; forecastFetchedAt = snapshot.fetchedAt
+            hourlyPreview = nil; failure = nil
         }
     }
 
@@ -843,8 +797,10 @@ private struct WeatherHome: View {
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 pageButton(index: 0, name: "当前位置", systemImage: "location.fill")
-                ForEach(Array(deckCities.enumerated()), id: \.element.id) { offset, choice in
-                    pageButton(index: offset + 1, name: choice.name, systemImage: nil)
+                ForEach(Array(nativeDeck.slots.dropFirst().enumerated()), id: \.element) { offset, slot in
+                    if let choice = nativePageCity(slot) {
+                        pageButton(index: offset + 1, name: choice.name, systemImage: nil)
+                    }
                 }
             }
             .dashboardGlass(allowGlass)
@@ -1186,7 +1142,8 @@ private struct WeatherHome: View {
                             let raw = report
                             report.metrics = HybridStores.withAstronomy(report.metrics, city: selected, now: now)
                             forecast = report; forecastFetchedAt = now; failure = nil
-                            _ = await HybridStores.weather.write(storeKey, value: raw, now: now)
+                            let fresh = await HybridStores.weather.write(storeKey, value: raw, now: now)
+                            if applies(), nativeCacheKeys.contains(storeKey) { nativePageCache[storeKey] = fresh }
                         } else { failure = error }
                         if applies() { loading = false }
                     case .hours(let next):

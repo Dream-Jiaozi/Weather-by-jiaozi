@@ -338,44 +338,27 @@ enum DashboardCalendar {
     }
 }
 
-enum WeatherPageDeck {
-    enum Axis { case horizontal, blocked }
+struct WeatherNativeDeck: Equatable {
+    enum Slot: Hashable { case location, saved(String) }
+    let slots: [Slot]
 
-    static func axis(dx: Double, dy: Double, overHourly: Bool) -> Axis? {
-        guard !overHourly, dx.isFinite, dy.isFinite else { return .blocked }
-        if abs(dx) >= 12 && abs(dx) >= abs(dy) * 1.45 { return .horizontal }
-        if abs(dy) >= 12 && abs(dy) >= abs(dx) { return .blocked }
-        return nil
+    init(savedIDs: [String]) {
+        var known: Set<String> = []
+        let stableIDs = savedIDs.reversed().filter { !$0.isEmpty && known.insert($0).inserted }
+        slots = [.location] + Array(stableIDs.prefix(4).reversed()).map(Slot.saved)
     }
 
-    static func neighbor(from page: Int, count: Int, dx: Double) -> Int? {
-        guard dx.isFinite, dx != 0, (0..<count).contains(page) else { return nil }
-        let target = page + (dx < 0 ? 1 : -1)
-        return (0..<count).contains(target) ? target : nil
+    func selection(usesLocation: Bool, savedID: String) -> Slot {
+        if usesLocation { return .location }
+        let saved = Slot.saved(savedID)
+        return slots.contains(saved) ? saved : (slots.dropFirst().first ?? .location)
     }
 
-    static func offset(dx: Double, width: Double, hasNeighbor: Bool) -> Double {
-        guard dx.isFinite, width.isFinite, width > 0 else { return 0 }
-        let travel = hasNeighbor ? min(abs(dx), width) : min(abs(dx) * 0.18, width * 0.12)
-        return dx < 0 ? -travel : travel
-    }
-
-    static func snapDestination(from page: Int, count: Int, dx: Double, predicted: Double, width: Double) -> Int? {
-        guard dx.isFinite, width.isFinite, width > 0 else { return nil }
-        let travelled = abs(dx) >= min(112, width * 0.26)
-        let flicked = abs(dx) >= 25 && predicted.isFinite && dx.sign == predicted.sign && abs(predicted) >= width * 0.48
-        guard travelled || flicked else { return nil }
-        return neighbor(from: page, count: count, dx: dx)
-    }
-
-    static func destination(from page: Int, count: Int, dx: Double, dy: Double, overHourly: Bool) -> Int? {
-        guard !overHourly, dx.isFinite, dy.isFinite, (0..<count).contains(page),
-              abs(dx) >= 42, abs(dx) >= abs(dy) * 1.45 else { return nil }
-        let target = page + (dx < 0 ? 1 : -1)
-        return (0..<count).contains(target) ? target : nil
+    func selectionChange(from current: Slot, to requested: Slot) -> Int? {
+        guard requested != current else { return nil }
+        return slots.firstIndex(of: requested)
     }
 }
-
 
 enum WeatherLegalConsent {
     static let storageKey = "weather-legal-consent"
