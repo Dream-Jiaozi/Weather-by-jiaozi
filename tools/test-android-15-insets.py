@@ -52,7 +52,7 @@ for navigation in ('gestural', 'threebutton'):
     else:
         assert b <= height - safe_pixels + 2, ("three-button controls must stay clear", b, height)
     for _ in range(5):
-        adb('shell', 'input', 'swipe', str(width // 2), str(b - safe_pixels - 30), str(y + 55), '290')
+        adb('shell', 'input', 'swipe', str(width // 2), str(b - safe_pixels - 30), str(width // 2), str(y + 55), '290')
     time.sleep(1.5)
     adb('shell', 'uiautomator', 'dump', '/sdcard/qingyu-a15.xml')
     tree = ET.fromstring(adb('shell', 'cat', '/sdcard/qingyu-a15.xml'))
@@ -60,4 +60,5 @@ for navigation in ('gestural', 'threebutton'):
     assert footer is not None, 'weather list footer must remain reachable after scrolling'
     foot = tuple(map(int, re.findall(r'\d+', footer.attrib['bounds'])))
     assert foot[-1] <= height - safe_pixels + 2, (navigation, foot, height, safe_pixels)
-    print(f'PASS Android 15 {navigation}: {'"'"'edge-to-edge viewport'"'"' if navigation == '"'"'gestural'"'"' else '"'"'safe viewport'"'"'}, reachable footer clear of controls')
+    mode = "edge-to-edge viewport" if navigation == "gestural" else "safe viewport"
+    print(f"PASS Android 15 {navigation}: {mode}, reachable footer clear of controls")
