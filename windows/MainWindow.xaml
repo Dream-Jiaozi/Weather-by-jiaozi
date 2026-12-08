@@ -1,0 +1,89 @@
+<Window x:Class="Qingyu.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="晴屿天气">
+    <Grid x:Name="Root" Background="#101B2F" RequestedTheme="Dark" Loaded="OnLoaded">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Grid x:Name="BrandBar" Padding="26,16,26,8" ColumnSpacing="16">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Spacing="3">
+                <TextBlock Text="晴屿天气" FontSize="23" FontWeight="SemiBold" Foreground="#F4F8FF"/>
+                <TextBlock Text="QINGYU WEATHER  /  WINDOWS" FontSize="11" CharacterSpacing="140" Foreground="#A9C2E6"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="RefreshButton" Content="刷新天气" Click="OnRefresh" VerticalAlignment="Center"/>
+        </Grid>
+        <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Top" IsBackButtonVisible="Collapsed"
+                        IsSettingsVisible="False" IsPaneToggleButtonVisible="False"
+                        SelectionChanged="OnNavigate" Background="Transparent">
+            <NavigationView.MenuItems>
+                <NavigationViewItem x:Name="WeatherTab" Content="天气" Tag="weather">
+                    <NavigationViewItem.Icon><SymbolIcon Symbol="Home"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="城市" Tag="cities">
+                    <NavigationViewItem.Icon><SymbolIcon Symbol="Find"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="设置" Tag="settings">
+                    <NavigationViewItem.Icon><SymbolIcon Symbol="Setting"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+            <Grid>
+                <ScrollViewer x:Name="WeatherPage" VerticalScrollBarVisibility="Auto">
+                    <StackPanel MaxWidth="1070" Padding="24,16,24,32" Spacing="15">
+                        <Border x:Name="Hero" Background="#2A568D" CornerRadius="28" Padding="28,21">
+                            <Grid MinHeight="180">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock x:Name="PlaceMode" Text="中国城市天气" FontSize="12" CharacterSpacing="100" Foreground="#E1EEFF"/>
+                                    <TextBlock x:Name="PlaceName" Text="西宁" FontSize="35" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="Temperature" Text="—" FontSize="86" FontWeight="Light"/>
+                                    <TextBlock x:Name="Conditions" Text="正在读取天气" FontSize="19" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="TodayRange" Margin="0,8,0,0" FontSize="14" Foreground="#ECF4FF" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <TextBlock x:Name="WeatherMark" Grid.Column="1" Text="☁" FontFamily="Segoe UI Symbol"
+                                           Foreground="#F0F6FF" FontSize="100" Margin="10,0,4,0"
+                                           VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
+                        </Border>
+                        <ProgressBar x:Name="Loading" IsIndeterminate="True" Height="3"/>
+                        <InfoBar x:Name="WeatherError" IsOpen="False" IsClosable="False" Severity="Warning"/>
+                        <StackPanel x:Name="AlertCards" Spacing="8"/>
+                        <Grid x:Name="Details" ColumnSpacing="15">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel x:Name="ForecastRows" Spacing="2" Background="#26384F" Padding="18" CornerRadius="21"/>
+                            <StackPanel x:Name="MetricRows" Grid.Column="1" Spacing="12" Width="180"/>
+                        </Grid>
+                        <TextBlock x:Name="Credits" Text="数据：Open-Meteo" Foreground="#A9C2E6" FontSize="12" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </ScrollViewer>
+                <ScrollViewer x:Name="CitiesPage" Visibility="Collapsed">
+                    <StackPanel MaxWidth="760" Padding="24,20,24,30" Spacing="14">
+                        <TextBlock Text="切换城市" FontSize="27" FontWeight="SemiBold"/>
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Button x:Name="LocateButton" Content="使用当前位置" Click="OnLocate"/>
+                            <TextBlock x:Name="LocateStatus" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#A9C2E6"/>
+                        </StackPanel>
+                        <TextBox x:Name="CitySearch" Header="搜索中国城市" PlaceholderText="西宁 / Xining" TextChanged="OnSearch"/>
+                        <TextBlock x:Name="SearchStatus" Foreground="#A9C2E6" TextWrapping="Wrap"/>
+                        <StackPanel x:Name="CityResults" Spacing="6"/>
+                    </StackPanel>
+                </ScrollViewer>
+                <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed">
+                    <StackPanel MaxWidth="760" Padding="24,20,24,30" Spacing="16">
+                        <TextBlock Text="天气数据源" FontSize="27" FontWeight="SemiBold"/>
+                        <TextBlock Text="默认使用 Open-Meteo，无需密钥。启用华风爱科可查看气象预警，密钥仅加密存放在当前 Windows 账户下。"
+                                   TextWrapping="Wrap" Foreground="#C4D8F3"/>
+                        <RadioButton x:Name="OpenRadio" Content="Open-Meteo（免密钥）" GroupName="provider" IsChecked="True"/>
+                        <RadioButton x:Name="ChinaRadio" Content="华风爱科" GroupName="provider"/>
+                        <PasswordBox x:Name="ApiKey" Header="华风爱科 OpenAPI Key" MaxLength="256"/>
+                        <Button Content="保存并刷新" Click="OnSaveProvider"/>
+                        <TextBlock x:Name="SaveStatus" Foreground="#A9C2E6" TextWrapping="Wrap"/>
+                        <HyperlinkButton Content="华风爱科开发文档" NavigateUri="https://platform.weathercn.com/doc/api/"/>
+                        <TextBlock Text="Windows 版提供 App 内预警，不发送后台推送。"
+                                   Foreground="#A9C2E6" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </NavigationView>
+    </Grid>
+</Window>

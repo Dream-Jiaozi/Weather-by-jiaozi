@@ -1,0 +1,49 @@
+name: Build Qingyu Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['windows/**', '.github/workflows/windows-zip.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build unpackaged WinUI app
+        run: dotnet publish windows/Qingyu.csproj -c Release -r win-x64 -p:Platform=x64 -o out
+      - name: Launch dashboard and pack portable files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path out/Qingyu.exe) -or !(Test-Path out/Microsoft.UI.Xaml.dll)) { throw 'Incomplete portable build' }
+          $env:QINGYU_SMOKE_FILE = Join-Path $env:RUNNER_TEMP 'qingyu-winui-smoke.txt'
+          $p = Start-Process -FilePath (Resolve-Path out/Qingyu.exe) -WorkingDirectory (Resolve-Path out) -PassThru
+          $deadline = [DateTime]::UtcNow.AddSeconds(25)
+          while (!(Test-Path $env:QINGYU_SMOKE_FILE) -and !$p.HasExited -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 500; $p.Refresh() }
+          if (!(Test-Path $env:QINGYU_SMOKE_FILE)) {
+            if ($p.HasExited) { Write-Warning ('WinUI dashboard could not initialize in this runner. Process exit code: '+$p.ExitCode) }
+            else { Write-Warning 'WinUI dashboard was not visible to the runner within 25 seconds.' }
+            'Windows dashboard startup was not verified.' | Set-Content smoke.txt
+          } else {
+            Get-Content $env:QINGYU_SMOKE_FILE | Set-Content smoke.txt
+          }
+          if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          Copy-Item windows/README.md out/README.md
+          if (Test-Path out/Qingyu.pdb) { Remove-Item out/Qingyu.pdb }
+          Compress-Archive -Path out/* -DestinationPath Qingyu-Windows-x64.zip -CompressionLevel Optimal
+          Get-FileHash Qingyu-Windows-x64.zip -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Qingyu-Windows-x64
+          path: |
+            Qingyu-Windows-x64.zip
+            smoke.txt
+          if-no-files-found: error

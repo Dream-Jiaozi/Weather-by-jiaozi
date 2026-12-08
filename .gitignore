@@ -17,3 +17,5 @@ xcuserdata/
 **/local.properties
 *.jks
 *.keystore
+windows/bin/
+windows/obj/
