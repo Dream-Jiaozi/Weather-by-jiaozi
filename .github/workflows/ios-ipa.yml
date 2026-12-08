@@ -18,6 +18,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Check Apple toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
       - name: Compile device app and package IPA
         run: bash tools/build-unsigned-ipa.sh
       - uses: actions/upload-artifact@v4
