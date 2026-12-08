@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Security
 import CryptoKit
 
@@ -37,6 +38,7 @@ struct Forecast: Codable, Sendable {
     var source: String
     var locationKey: String? = nil
     var metrics = WeatherMetrics()
+    var attributions: [String]? = nil
 }
 
 
@@ -233,6 +235,8 @@ enum WeatherAPI {
             return try await loadChina(city, k, extended: true)
         case .openMeteo:
             return try await loadOpenForecast(city, days: "10", request: request)
+        case .qWeather:
+            throw WeatherFailure("请先配置和风天气 API Host 和 Key。")
         }
     }
 
@@ -246,6 +250,8 @@ enum WeatherAPI {
             return try await loadHourly(city, key: k)
         case .openMeteo:
             return try await loadOpenHourly(city, request: request)
+        case .qWeather:
+            throw WeatherFailure("请先配置和风天气 API Host 和 Key。")
         }
     }
 
@@ -638,6 +644,7 @@ struct HourlyWeatherReport: Codable, Sendable {
     let points: [HourlyWeatherPoint]
     let timeZone: TimeZone
     let source: String
+    var attributions: [String]? = nil
 }
 
 extension WeatherAPI {
@@ -753,5 +760,141 @@ extension WeatherAPI {
         guard suffix.count == 6, ["+","-"].contains(suffix[0]), suffix[3] == ":",
               let hours = Int(String(suffix[1...2])), let minutes = Int(String(suffix[4...5])), hours <= 18, minutes < 60 else { return nil }
         return TimeZone(secondsFromGMT: (suffix[0] == "-" ? -1 : 1) * (hours * 3600 + minutes * 60))
+    }
+}
+
+
+enum QRegularWeatherDecoder {
+    private static let name = RegularWeatherProvider.qWeather.name
+
+    static func forecast(current: Data, daily: Data?) throws -> Forecast {
+        let now = try object(current)
+        guard let degrees = celsius(now["temperature"]), let temp = rounded(degrees), let condition = condition(now) else {
+            throw WeatherFailure("和风天气未返回有效实况。")
+        }
+        let wind = now.object("wind")
+        let feels = celsius(now["feelsLike"])
+        let humidity = percent(now["humidity"])
+        let speed = quantity(wind?["speed"], units: ["m/s": 3.6, "km/h": 1])
+        let pressure = quantity(now["pressure"], units: ["hPa": 1, "Pa": 0.01, "kPa": 10])
+        let sight = quantity(now["visibility"], units: ["km": 1, "m": 0.001])
+        var metrics = WeatherMetrics()
+        metrics.pressureName = "海平面气压"
+        let fields: [(WeatherMeasure, Double?)] = [
+            (.feelsLike, feels), (.humidity, humidity.map(Double.init)), (.windSpeed, speed),
+            (.windDirection, finite(wind?.object("direction")?["degree"]).flatMap { (0...360).contains($0) ? $0 : nil }),
+            (.windGust, quantity(now["windGust"], units: ["m/s": 3.6, "km/h": 1])),
+            (.pressure, pressure), (.visibility, sight), (.uv, finite(now["uvIndex"]))
+        ]
+        for (key, value) in fields {
+            if let value { metrics.current[key] = .init(value) }
+        }
+        let report = daily.flatMap { try? object($0) }
+        var days: [WeatherDay] = []
+        var seen = Set<String>()
+        for item in report?["days"] as? [JSON] ?? [] {
+            let stamp = item.string("forecastStartTime")
+            guard let start = date(stamp) else { continue }
+            let sourceDay = DashboardCalendar.dayKey(start)
+            guard !seen.contains(sourceDay),
+                  let high = celsius(item["temperatureMax"]).flatMap(rounded),
+                  let low = celsius(item["temperatureMin"]).flatMap(rounded), low <= high,
+                  let dayPart = item.object("daytime"), let label = Self.condition(dayPart) else { continue }
+            let nightPart = item.object("nighttime")
+            let dayRain = dayPart.object("precipitation")
+            let nightRain = nightPart?.object("precipitation")
+            let chance = [percent(dayRain?["probability"]), percent(nightRain?["probability"])].compactMap { $0 }.max()
+            var detail = DailyMetricReport(date: sourceDay)
+            if let average = celsius(item["temperatureAvg"]) { detail.values[.average] = .init(average) }
+            if let uv = finite(item["uvIndexMax"]), uv >= 0 { detail.values[.maximumUV] = .init(uv) }
+            if let chance { detail.values[.chance] = .init(Double(chance)) }
+            if let d = quantity(dayRain?["amount"], units: ["mm": 1]), let n = quantity(nightRain?["amount"], units: ["mm": 1]),
+               d >= 0, n >= 0 { detail.values[.precipitation] = .init(d + n) }
+            seen.insert(sourceDay)
+            days.append(.init(date: sourceDay, low: low, high: high, text: label.0, icon: label.1, rain: chance))
+            metrics.days.append(detail)
+        }
+        let credits = attribution(now) + (days.isEmpty ? [] : report.map(attribution) ?? [])
+        return Forecast(current: WeatherNow(temp: temp, feels: feels.flatMap(rounded), humidity: humidity, wind: speed.flatMap(rounded),
+                        text: condition.0, icon: condition.1, updated: date(now.string("validTime")).map {
+                            DashboardCalendar.dayKey($0) + " " + DashboardCalendar.clock($0, zone: DashboardCalendar.china)
+                        } ?? ""),
+                        days: days, source: name, metrics: metrics, attributions: unique(credits))
+    }
+
+    static func hourly(_ bytes: Data) throws -> HourlyWeatherReport {
+        let data = try object(bytes)
+        var seen = Set<Date>()
+        var rows: [HourlyWeatherPoint] = []
+        for item in data["hours"] as? [JSON] ?? [] {
+            guard let time = date(item.string("forecastTime")), !seen.contains(time),
+                  let temp = celsius(item["temperature"]), let label = condition(item) else { continue }
+            seen.insert(time)
+            rows.append(.init(time: time, temperature: temp, feelsLike: celsius(item["feelsLike"]),
+                precipitation: percent(item.object("precipitation")?["probability"]), condition: label.0, icon: label.1))
+        }
+        guard !rows.isEmpty else { throw WeatherFailure("和风天气未返回有效逐小时预报。") }
+        return HourlyWeatherReport(points: rows.sorted { $0.time < $1.time }, timeZone: DashboardCalendar.china,
+                                   source: name, attributions: attribution(data))
+    }
+
+    private static func object(_ data: Data) throws -> JSON {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? JSON else {
+            throw WeatherFailure("和风天气返回的数据格式有误。")
+        }
+        return obj
+    }
+
+    private static func finite(_ raw: Any?) -> Double? {
+        guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+    private static func rounded(_ d: Double) -> Int? { (-1000...100000).contains(d) ? Int(d.rounded()) : nil }
+    private static func percent(_ value: Any?) -> Int? {
+        guard let v = finite(value), (0...1).contains(v) else { return nil }
+        return Int((v * 100).rounded())
+    }
+    private static func quantity(_ raw: Any?, units: [String: Double]) -> Double? {
+        guard let obj = raw as? JSON, let number = finite(obj["value"]), let scale = units[obj.string("unit")] else { return nil }
+        let scaled = number * scale
+        return scaled.isFinite ? scaled : nil
+    }
+    private static func celsius(_ raw: Any?) -> Double? {
+        guard let value = quantity(raw, units: ["°C": 1]), (-100...75).contains(value) else { return nil }
+        return value
+    }
+    private static func date(_ raw: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let stamp = f.date(from: raw) { return stamp }
+        f.formatOptions = [.withInternetDateTime]
+        if let stamp = f.date(from: raw) { return stamp }
+        if raw.range(of: #"T\d\d:\d\d(?:Z|[+-]\d\d:\d\d)$"#, options: .regularExpression) != nil {
+            let index = raw.index(raw.startIndex, offsetBy: 16)
+            return f.date(from: String(raw[..<index]) + ":00" + String(raw[index...]))
+        }
+        return nil
+    }
+    private static func condition(_ obj: JSON) -> (String, String)? {
+        guard let c = obj.object("condition"), !c.string("text").isEmpty else { return nil }
+        let code = Int(c.string("code")) ?? -1
+        let name: String
+        switch code {
+        case 100: name = "sun"
+        case 150: name = "night"
+        case 300...304, 306...318, 350...351, 399: name = (302...304).contains(code) ? "storm" : "rain"
+        case 305: name = "rain"
+        case 400...499: name = "snow"
+        case 500...599: name = "fog"
+        default: name = "cloud"
+        }
+        return (c.string("text"), name)
+    }
+    private static func attribution(_ data: JSON) -> [String] {
+        unique(data.object("metadata")?["attributions"] as? [String] ?? [])
+    }
+    private static func unique(_ value: [String]) -> [String] {
+        var seen = Set<String>()
+        return value.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }

@@ -2,14 +2,24 @@ import Foundation
 import CoreFoundation
 
 enum RegularWeatherProvider: String, CaseIterable, Codable, Sendable {
-    case china, openMeteo
+    case china, openMeteo, qWeather
 
-    var name: String { self == .china ? "华风爱科 · 中国天气通" : "Open-Meteo" }
-    var website: URL { URL(string: self == .china ? "https://platform.weathercn.com/" : "https://open-meteo.com/")! }
+    var name: String {
+        switch self { case .china: "华风爱科 · 中国天气通"; case .openMeteo: "Open-Meteo"; case .qWeather: "和风天气" }
+    }
+    var website: URL {
+        switch self {
+        case .china: URL(string: "https://platform.weathercn.com/")!
+        case .openMeteo: URL(string: "https://open-meteo.com/")!
+        case .qWeather: URL(string: "https://www.qweather.com/")!
+        }
+    }
     var needsKey: Bool { self == .china }
 
     func apiKey(_ chinaKey: String) -> String { needsKey ? chinaKey : "" }
-    func cacheFields(cityID: String, chinaKey: String) -> [String] { [rawValue, cityID, apiKey(chinaKey)] }
+    func cacheFields(cityID: String, chinaKey: String, qIdentity: String = "") -> [String] {
+        [rawValue, cityID, self == .qWeather ? qIdentity : apiKey(chinaKey)]
+    }
 }
 
 

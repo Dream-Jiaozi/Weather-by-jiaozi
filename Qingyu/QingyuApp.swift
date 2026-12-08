@@ -194,7 +194,7 @@ private struct WelcomeScreen: View {
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .accessibilityIdentifier("welcome-continue")
-                    Text("常规天气默认使用中国天气，也可切换至无需 Key 的 Open-Meteo。气象预警和空气质量使用和风天气，日照和月相在本机计算。")
+                    Text("常规天气默认使用中国天气，可手动切换到免 Key 的 Open-Meteo 或已配置密钥的和风天气。气象预警和空气质量使用和风天气，日照和月相在本机计算。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -312,7 +312,7 @@ private struct WeatherHome: View {
     @State private var alertRecordScope: String?
     @State private var storedForecast: Forecast?
     private var forecast: Forecast? {
-        get { reportTarget == LoadID(city, weatherKey, provider, 0) ? storedForecast : nil }
+        get { reportTarget == LoadID(city, regularIdentity, provider, 0) ? storedForecast : nil }
         nonmutating set { storedForecast = newValue }
     }
     @State private var failure: String?
@@ -354,6 +354,7 @@ private struct WeatherHome: View {
         let city: City
         let key: String
         let provider: RegularWeatherProvider
+        let qConfig: QWeatherConfig?
         let preview: HourlyWeatherReport?
     }
 
@@ -374,7 +375,9 @@ private struct WeatherHome: View {
     }
 
     private var weatherKey: String { provider.apiKey(key) }
-    private var needsWeatherKey: Bool { provider.needsKey && key.isEmpty }
+    private var qRegularIdentity: String { qWeather.map { HybridStores.cacheKey([$0.host, $0.key]) } ?? "" }
+    private var regularIdentity: String { provider == .qWeather ? qRegularIdentity : weatherKey }
+    private var needsWeatherKey: Bool { (provider.needsKey && key.isEmpty) || (provider == .qWeather && qWeather == nil) }
 
     private var airScope: String? { secondaryWeatherScope(city) }
 
@@ -435,7 +438,7 @@ private struct WeatherHome: View {
             .sheet(item: $sheet) { item in
                 switch item {
                 case .cities:
-                    CityPicker(key: weatherKey, regular: provider, deck: deckCities,
+                    CityPicker(key: key, regular: provider, deck: deckCities,
                                selectedCityID: usesLocation ? nil : savedCity.id, onLocation: {
                         selectPage(0, forceLocation: true)
                     }, onSelect: selectCity)
@@ -449,7 +452,7 @@ private struct WeatherHome: View {
                     }
                 case .hourly:
                     if let hourlyTarget {
-                        HourlyDetail(city: hourlyTarget.city, key: hourlyTarget.key, provider: hourlyTarget.provider, initial: hourlyTarget.preview)
+                        HourlyDetail(city: hourlyTarget.city, key: hourlyTarget.key, provider: hourlyTarget.provider, qConfig: hourlyTarget.qConfig, initial: hourlyTarget.preview)
                     }
                 case .warnings:
                     DashboardWarnings(alerts: activeAlerts, fetchedAt: warningScope == alertRecordScope ? warningsFetchedAt : nil,
@@ -467,7 +470,7 @@ private struct WeatherHome: View {
                                       rescheduleBriefs: rescheduleBriefs)
                 }
             }
-            .task(id: LoadID(city, weatherKey, provider, revision)) { await reload() }
+            .task(id: LoadID(city, regularIdentity, provider, revision)) { await reload() }
             .task(id: warningScope) { await reloadWarnings() }
             .task(id: airScope) { await reloadAir() }
             .onAppear {
@@ -528,6 +531,9 @@ private struct WeatherHome: View {
                                         value: geometry.frame(in: .named("weather-home-scroll")).maxY)
                                 }.accessibilityHidden(true)
                             }
+                        if forecast.source == RegularWeatherProvider.qWeather.name {
+                            QRegularCredit(lines: forecast.attributions ?? [])
+                        }
                         if forecast.source == RegularWeatherProvider.openMeteo.name {
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 9) { openMeteoAttribution }
@@ -573,7 +579,7 @@ private struct WeatherHome: View {
                             }.frame(maxWidth: .infinity).padding(.vertical, 8)
                         } else if needsWeatherKey {
                             Button { sheet = .sources } label: {
-                                Label("配置中国天气 API Key", systemImage: "key")
+                                Label(provider == .qWeather ? "配置和风天气 API Host 和 Key" : "配置中国天气 API Key", systemImage: "key")
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
                             }.buttonStyle(.plain)
                         } else {
@@ -641,7 +647,7 @@ private struct WeatherHome: View {
     }
 
     private func showHourly() {
-        hourlyTarget = HourlyTarget(city: city, key: weatherKey, provider: provider, preview: hourlyPreview)
+        hourlyTarget = HourlyTarget(city: city, key: weatherKey, provider: provider, qConfig: qWeather, preview: hourlyPreview)
         sheet = .hourly
     }
 
@@ -668,7 +674,7 @@ private struct WeatherHome: View {
     }
 
     private func nativeCacheKey(_ city: City) -> String {
-        HybridStores.cacheKey(provider.cacheFields(cityID: city.id, chinaKey: weatherKey))
+        HybridStores.cacheKey(provider.cacheFields(cityID: city.id, chinaKey: weatherKey, qIdentity: qRegularIdentity))
     }
 
     private var nativeCacheKeys: [String] {
@@ -822,7 +828,7 @@ private struct WeatherHome: View {
         if let snapshot = nativePageSample(city) {
             var report = snapshot.value
             report.metrics = HybridStores.withAstronomy(report.metrics, city: city)
-            reportTarget = LoadID(city, weatherKey, provider, 0)
+            reportTarget = LoadID(city, regularIdentity, provider, 0)
             forecast = report
             forecastFetchedAt = snapshot.fetchedAt
         }
@@ -956,6 +962,17 @@ private struct WeatherHome: View {
 
     private var sourceFooter: some View {
         VStack(spacing: 7) {
+            let displayed = RegularWeatherProvider.allCases.filter { candidate in
+                forecast?.source == candidate.name
+                    || (candidate == .qWeather && (selectedAir != nil || activeWarningTime != nil))
+            }
+            if !displayed.isEmpty {
+                HStack(spacing: 10) {
+                    ForEach(displayed, id: \.self) { candidate in
+                        Link(candidate.name, destination: candidate.website).font(.caption2)
+                    }
+                }.foregroundStyle(.white.opacity(0.85))
+            }
             Rectangle().fill(.white.opacity(0.16)).frame(height: 1)
                 .padding(.horizontal, 10).accessibilityHidden(true)
             Button { showProvenance = true } label: {
@@ -976,10 +993,11 @@ private struct WeatherHome: View {
     private var provenancePage: some View {
         NavigationStack {
             Form {
-                Section("天气") {
+                Section(provider == .qWeather ? "和风天气 · 实况与预报" : "天气") {
                     Text("常规天气配置：\(provider.name)")
                     if let shown = forecast {
                         Text("显示的数据：\(shown.source)")
+                        if shown.source == RegularWeatherProvider.qWeather.name { QRegularCredit(lines: shown.attributions ?? []) }
                         if let time = forecastFetchedAt { Text("天气获取于 \(DashboardTime.label(time))") }
                         if !shown.current.updated.isEmpty { Text("天气实况观测于 \(shown.current.updated)") }
                         if shown.source != RegularWeatherProvider.openMeteo.name,
@@ -990,7 +1008,7 @@ private struct WeatherHome: View {
                         Text("目前没有显示天气实况")
                     }
                     Text("最近请求时间未单独记录。").font(.footnote).foregroundStyle(.secondary)
-                    Link("前往 \(provider.name)", destination: provider.website)
+                    if provider != .qWeather { Link("前往 \(provider.name)", destination: provider.website) }
                     if provider == .openMeteo || forecast?.source == RegularWeatherProvider.openMeteo.name {
                         Link("Open-Meteo · CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
                     }
@@ -1040,7 +1058,7 @@ private struct WeatherHome: View {
 
     @MainActor private func rescheduleBriefs() {
         let selected = city
-        let matching = reportTarget == LoadID(selected, weatherKey, provider, 0)
+        let matching = reportTarget == LoadID(selected, regularIdentity, provider, 0)
         WeatherBriefNotifications.replace(city: selected, hourly: matching ? hourlyPreview : nil,
                                           air: selectedAir?.value, airFetchedAt: selectedAir?.fetchedAt)
     }
@@ -1154,8 +1172,10 @@ private struct WeatherHome: View {
         let selected = city
         let regular = provider
         let selectedKey = weatherKey
-        let target = LoadID(selected, selectedKey, regular, revision)
-        let snapshotTarget = LoadID(selected, selectedKey, regular, 0)
+        let selectedQ = qWeather
+        let selectedQIdentity = qRegularIdentity
+        let target = LoadID(selected, regularIdentity, regular, revision)
+        let snapshotTarget = LoadID(selected, regularIdentity, regular, 0)
         if let flight, flightTarget == target { await flight.value; return }
         flight?.cancel()
         let token = UUID()
@@ -1168,13 +1188,13 @@ private struct WeatherHome: View {
         }
         reportTarget = snapshotTarget
         failure = nil
-        guard !regular.needsKey || !selectedKey.isEmpty else {
+        guard (!regular.needsKey || !selectedKey.isEmpty) && (regular != .qWeather || selectedQ != nil) else {
             flight = nil; flightToken = nil; flightTarget = nil
             loading = false; detailRefreshing = false
             return
         }
         loading = true; detailRefreshing = true
-        let storeKey = HybridStores.cacheKey(regular.cacheFields(cityID: selected.id, chinaKey: selectedKey))
+        let storeKey = HybridStores.cacheKey(regular.cacheFields(cityID: selected.id, chinaKey: selectedKey, qIdentity: selectedQIdentity))
         let request = Task { @MainActor in
             defer {
                 if flightToken == token {
@@ -1183,7 +1203,7 @@ private struct WeatherHome: View {
                     if !Task.isCancelled { rescheduleBriefs() }
                 }
             }
-            func applies() -> Bool { !Task.isCancelled && flightToken == token && LoadID(city, weatherKey, provider, revision) == target }
+            func applies() -> Bool { !Task.isCancelled && flightToken == token && LoadID(city, regularIdentity, provider, revision) == target }
             async let cachedForecast = HybridStores.weather.read(storeKey, maxAge: 12 * 3600)
             async let cachedHours = HybridStores.hours.read(storeKey, maxAge: 12 * 3600)
             let (lastForecast, lastHours) = await (cachedForecast, cachedHours)
@@ -1210,10 +1230,10 @@ private struct WeatherHome: View {
             let requestCity = resolved
             await withTaskGroup(of: MetricsRefreshPart.self) { group in
                 group.addTask {
-                    do { return .weather(try await WeatherAPI.loadRegular(requestCity, provider: regular, chinaKey: selectedKey), nil) }
+                    do { return .weather(try await RegularWeatherRouting.load(requestCity, provider: regular, chinaKey: selectedKey, qConfig: selectedQ), nil) }
                     catch { return .weather(nil, message(error)) }
                 }
-                group.addTask { .hours(try? await WeatherAPI.loadRegularHourly(requestCity, provider: regular, chinaKey: selectedKey)) }
+                group.addTask { .hours(try? await RegularWeatherRouting.hourly(requestCity, provider: regular, chinaKey: selectedKey, qConfig: selectedQ)) }
                 for await item in group {
                     guard applies() else { group.cancelAll(); return }
                     switch item {
@@ -1684,8 +1704,9 @@ private struct SourcePicker: View {
                     Picker("数据源", selection: $regular) {
                         Text("中国天气（默认）").tag(RegularWeatherProvider.china)
                         Text("Open-Meteo（免 Key）").tag(RegularWeatherProvider.openMeteo)
+                        Text("和风天气").tag(RegularWeatherProvider.qWeather)
                     }
-                    Text("选中即切换天气实况、逐小时和逐日预报，不用保存密钥。预警和空气质量独立使用和风天气。")
+                    Text("选中即切换实况与逐时、逐日预报，不自动换源。选和风天气时复用下方已保存的 Host 和 Key，空气质量与预警仍独立。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if regular == .openMeteo {
                         Link("Open-Meteo · CC BY 4.0", destination: URL(string: "https://open-meteo.com/en/license")!)
@@ -1698,7 +1719,7 @@ private struct SourcePicker: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     Link("华风爱科开发平台", destination: URL(string: "https://platform.weathercn.com/")!)
                 }
-                Section("空气质量与预警 · 和风天气") {
+                Section("和风天气 · 预报、空气质量与预警") {
                     TextField("API Host", text: $host)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("和风天气 API Key", text: $airKey)
@@ -2205,6 +2226,7 @@ private struct HourlyDetail: View {
     let city: City
     let key: String
     let provider: RegularWeatherProvider
+    let qConfig: QWeatherConfig?
     @Environment(\.dismiss) private var dismiss
     @State private var report: HourlyWeatherReport?
     @State private var problem: String?
@@ -2213,10 +2235,11 @@ private struct HourlyDetail: View {
     @State private var measure: Measure = .temperature
     @State private var showList = false
 
-    init(city: City, key: String, provider: RegularWeatherProvider, initial: HourlyWeatherReport? = nil) {
+    init(city: City, key: String, provider: RegularWeatherProvider, qConfig: QWeatherConfig? = nil, initial: HourlyWeatherReport? = nil) {
         self.city = city
         self.key = key
         self.provider = provider
+        self.qConfig = qConfig
         _report = State(initialValue: initial)
     }
 
@@ -2240,6 +2263,9 @@ private struct HourlyDetail: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if let report {
                         details(report)
+                        if report.source == RegularWeatherProvider.qWeather.name {
+                            QRegularCredit(lines: report.attributions ?? [])
+                        }
                     } else if let problem {
                         VStack(alignment: .leading, spacing: 10) {
                             Label("逐小时预报未加载", systemImage: "exclamationmark.circle").font(.headline)
@@ -2266,7 +2292,7 @@ private struct HourlyDetail: View {
             problem = nil
             do {
                 guard !provider.needsKey || !key.isEmpty else { problem = "请先配置华风爱科 OpenAPI Key。"; return }
-                let result = try await WeatherAPI.loadRegularHourly(city, provider: provider, chinaKey: key)
+                let result = try await RegularWeatherRouting.hourly(city, provider: provider, chinaKey: key, qConfig: qConfig)
                 try Task.checkCancellation()
                 report = result
             } catch {
@@ -2512,7 +2538,7 @@ private enum WeatherLegalCopy {
     static let terms: [(String, String)] = [
         ("第一条　总则", "晴屿天气由 Dream-Jiaozi 独立开发，为个人非商业性气象信息查询工具，供学习、研究及日常参考。本应用不由国家气象主管机构或所属气象台站运营，不是官方气象信息发布平台，也不代表任何政府机关、气象机构或数据服务提供商。使用前请阅读本协议，尤其是信息准确性、预警、高风险活动和责任限制条款。不同意时可以返回或停止使用。"),
         ("第二条　服务性质及使用范围", "本应用获取、展示、整理、按需缓存第三方气象资料，并提供辅助估算，不自行制作或以发布主体身份发布公众气象预报、灾害性天气警报或气象灾害预警。本应用不能替代专业监测设备、应急系统、医疗或公共安全系统。未经相关权利人许可，不得转售第三方气象数据，或将服务用于未经许可的商业用途。通过私下交付获得的安装包，请勿擅自转发；对项目中按 MIT 许可开放的源码，权利和条件仍以其 MIT 许可为准，本协议不另行限制该许可授予的权利。"),
-        ("第三条　数据来源及知识产权", "中国天气（华风爱科）提供可选的实况和预报；Open-Meteo 是无需 Key 的另一项可选天气来源，可在其授权范围内提供常规天气及相应指标。选择哪一项、实际显示何种指标及哪一来源提供该指标，以应用标注为准，并不默认在服务失败时自动换源。空气质量及气象预警由和风天气（QWeather）提供，预警发布机构以原文为准。日出日落和月相是本机估算。数据、商标与标识的权利归各权利人；Open-Meteo 数据采用 CC BY 4.0 许可。使用第三方数据不代表第三方对本应用认证、担保或背书；数据及接口使用同时受其适用条款约束。"),
+        ("第三条　数据来源及知识产权", "中国天气（华风爱科）提供可选的实况和预报；Open-Meteo 是无需 Key 的另一项可选天气来源，可在其授权范围内提供常规天气及相应指标；也可主动选择和风天气提供常规天气。选择哪一项、实际显示何种指标及哪一来源提供该指标，以应用标注为准，并不默认在服务失败时自动换源。空气质量及气象预警由和风天气（QWeather）提供，预警发布机构以原文为准。日出日落和月相是本机估算。数据、商标与标识的权利归各权利人；Open-Meteo 数据采用 CC BY 4.0 许可。使用第三方数据不代表第三方对本应用认证、担保或背书；数据及接口使用同时受其适用条款约束。"),
         ("第四条　气象信息准确性声明", "气象信息具有预测性、时效性和地域性，仅供参考。观测、模型、位置精度、传输、第三方服务、缓存、本地估算等因素可能造成误差、延迟、缺失或更新失败；不同来源的数值也可能不同。在法律允许范围内，本应用不保证信息绝对准确、完整、即时或持续可用。"),
         ("第五条　气象灾害预警特别声明", "本应用不是官方应急预警系统，不应作为接收灾害预警的唯一渠道。首页摘要不是预警原文。点开详情可查看接口提供的预警正文、发布机构、发布时间及有效期等信息（以服务实际返回为准）。通知可能因网络、接口更新、后台限制、电量或权限而延迟、遗漏或无法送达。未显示预警不代表没有风险；遇到暴雨、洪涝、台风、雷电、暴雪等危险情况，请以当地气象主管机构、应急管理部门及其他有权机关发布的信息和指令为准。"),
         ("第六条　高风险活动及使用限制", "本应用信息不得作为危及生命安全、重大财产安全或专业决策的唯一依据，包括航空、航海、探险登山、应急救援、医疗、施工及农业重大决策。须结合现场情况、专业意见及官方信息判断。"),
@@ -2529,7 +2555,7 @@ private enum WeatherLegalCopy {
     ]
     static let privacy: [(String, String)] = [
         ("一、适用范围", "本政策说明由 Dream-Jiaozi 独立开发的晴屿天气如何使用查询参数和设备权限。应用没有开发者运营的登录账号，不通过开发者自建业务后端集中收集天气查询。用户主动打开第三方网页或配置独立服务时，相关处理另受该第三方或该服务管理者的规则约束。"),
-        ("二、地点、定位及第三方请求", "• 手动选城市即可查天气，不必开启设备定位。仅在你单独启用定位并允许系统权限后，应用才使用设备提供的位置来选当前地区和查天气。关闭定位后可继续手动选城市。\n• 中国天气（华风爱科）：启用该天气来源或用其联网搜地名时，可接收城市标识、搜索关键词或经纬度及你配置的中国天气认证凭据，用于搜地区、实况、预报等功能。\n• Open-Meteo：选择该天气来源时接收用于天气查询的经纬度和必要请求参数；使用其在线地名搜索时接收搜索词和国家或地区限定参数。它不接收你的中国天气或和风天气 Key。\n• 和风天气：配置该服务后，接收用于空气质量及预警查询的坐标、必要的查询参数和你的和风天气凭据。应用按各接口实现对部分坐标作取整；即便取整，坐标仍是位置相关信息。\n• 外部服务通常可从连接获知 IP 和请求时间；其留存和使用由各服务按自己的政策、合同和法规处理。通过文末链接可查服务资料。日出日落和月相由本机估算，本地计算本身不要求发送坐标。\n• iOS 若仍保留早期的独立自托管推送设置，只有用户专门配置、调用该旧服务时，才会涉及把通知设备令牌和订阅所需地点等参数给该服务。它不是当前和风预警查询的必要条件，系统通知授权也不等于启用该旧服务。"),
+        ("二、地点、定位及第三方请求", "• 手动选城市即可查天气，不必开启设备定位。仅在你单独启用定位并允许系统权限后，应用才使用设备提供的位置来选当前地区和查天气。关闭定位后可继续手动选城市。\n• 中国天气（华风爱科）：启用该天气来源或用其联网搜地名时，可接收城市标识、搜索关键词或经纬度及你配置的中国天气认证凭据，用于搜地区、实况、预报等功能。\n• Open-Meteo：选择该天气来源时接收用于天气查询的经纬度和必要请求参数；使用其在线地名搜索时接收搜索词和国家或地区限定参数。它不接收你的中国天气或和风天气 Key。\n• 和风天气：配置该服务后，接收用于空气质量及预警查询的坐标、必要的查询参数和你的和风天气凭据。仅当你主动将常规天气切换至和风天气时，才向其发送同类必要参数和凭据以查询实况及预报。应用按各接口实现对部分坐标作取整；即便取整，坐标仍是位置相关信息。\n• 外部服务通常可从连接获知 IP 和请求时间；其留存和使用由各服务按自己的政策、合同和法规处理。通过文末链接可查服务资料。日出日落和月相由本机估算，本地计算本身不要求发送坐标。\n• iOS 若仍保留早期的独立自托管推送设置，只有用户专门配置、调用该旧服务时，才会涉及把通知设备令牌和订阅所需地点等参数给该服务。它不是当前和风预警查询的必要条件，系统通知授权也不等于启用该旧服务。"),
         ("三、设备内保存", "城市与偏好、必要的天气和预警缓存、通知安排以及协议同意版本和时间保存在设备内，以便恢复设置和在短时断网时展示有明确时间的缓存。缓存更新周期不是服务器保存期限。配置的 API 凭据保存在设备的受保护存储中（Android 由 Keystore 支持加密，iOS 使用 Keychain；可用性受系统和签名限制）。启用小组件时，支持的配置和显示数据可由系统允许的方式在本机应用与小组件之间共享；这不等于上传到开发者服务器。"),
         ("四、通知", "仅在你单独授予系统权限并启用相关功能时，应用才请求显示天气报或预警通知。可在应用或系统设置中关闭通知或相关计划。设备系统、网络及数据更新限制可能影响通知送达。通知权限不影响手动天气查询。"),
         ("五、管理与删除", "可在应用设置中更改城市、移除已填 API Key、关闭天气报；可在系统设置中撤回定位和通知权限。Android 可通过清除应用数据删除本机应用记录；iOS 可在应用内先清除凭据再卸载，系统钥匙串内容可能在卸载后保留。已发送到第三方的数据，由该第三方按其政策管理；如需查询或删除，应通过该服务的渠道办理。应用权限和数据用途有重要变化时，会适当提示并在依法需要时取得同意。"),
@@ -2541,4 +2567,39 @@ private enum WeatherLegalCopy {
         ("Open-Meteo 服务条款及隐私政策", "https://open-meteo.com/en/terms"),
         ("CC BY 4.0 许可协议", "https://creativecommons.org/licenses/by/4.0/")
     ]
+}
+
+
+private enum RegularWeatherRouting {
+    static func load(_ city: City, provider: RegularWeatherProvider, chinaKey: String, qConfig: QWeatherConfig?) async throws -> Forecast {
+        guard provider == .qWeather else { return try await WeatherAPI.loadRegular(city, provider: provider, chinaKey: chinaKey) }
+        guard let qConfig else { throw QWeatherAirError.denied }
+        async let current = QWeatherAir.forecastPayload(config: qConfig, kind: .current, lat: city.lat, lon: city.lon)
+        async let daily = QWeatherAir.forecastPayload(config: qConfig, kind: .daily, lat: city.lat, lon: city.lon)
+        let snapshot = try await current
+        let outlook = try? await daily
+        try Task.checkCancellation()
+        return try QRegularWeatherDecoder.forecast(current: snapshot, daily: outlook)
+    }
+
+    static func hourly(_ city: City, provider: RegularWeatherProvider, chinaKey: String, qConfig: QWeatherConfig?) async throws -> HourlyWeatherReport {
+        guard provider == .qWeather else { return try await WeatherAPI.loadRegularHourly(city, provider: provider, chinaKey: chinaKey) }
+        guard let qConfig else { throw QWeatherAirError.denied }
+        return try QRegularWeatherDecoder.hourly(await QWeatherAir.forecastPayload(config: qConfig, kind: .hourly, lat: city.lat, lon: city.lon))
+    }
+}
+
+struct QRegularCredit: View {
+    let lines: [String]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Link("天气数据：和风天气", destination: RegularWeatherProvider.qWeather.website)
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                if let url = URL(string: line), url.scheme == "https", url.host != nil {
+                    Link(line, destination: url)
+                } else { Text(line) }
+            }
+        }
+        .font(.caption2).foregroundStyle(.white.opacity(0.87))
+    }
 }

@@ -36,6 +36,21 @@ enum HybridTests {
         print("PASS: native page identities and settle bounds; backdrop freezes in motion and preserves old theme when next weather is unavailable")
         assert(RegularWeatherProvider.china.apiKey("china-key") == "china-key")
         assert(RegularWeatherProvider.openMeteo.apiKey("china-key") == "")
+        let configuredQ = QWeatherConfig(host: "h2a9cf3mhs.xy.qweatherapi.com", key: "key-for-tests")!
+        for product in QWeatherConfig.WeatherProduct.allCases {
+            let request = configuredQ.forecastRequest(product, lat: 34.261, lon: 108.952)!
+            let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+            assert(components.path == "/weather/v1/\(product.rawValue)/34.26/108.95")
+            assert(components.queryItems?.contains(where: { $0.name == "localTime" && $0.value == "true" }) == true)
+            assert(components.query?.contains("key-for-tests") == false)
+            assert(request.value(forHTTPHeaderField: "X-QW-Api-Key") == "key-for-tests")
+        }
+        assert(configuredQ.forecastRequest(.hourly, lat: .infinity, lon: 110) == nil)
+        assert(RegularWeatherProvider.allCases.count == 3)
+        assert(RegularWeatherProvider.qWeather.cacheFields(cityID: "city", chinaKey: "A", qIdentity: "host-A") !=
+               RegularWeatherProvider.qWeather.cacheFields(cityID: "city", chinaKey: "A", qIdentity: "host-B"))
+        assert(RegularWeatherProvider.qWeather.cacheFields(cityID: "city", chinaKey: "A", qIdentity: "host-A") ==
+               RegularWeatherProvider.qWeather.cacheFields(cityID: "city", chinaKey: "", qIdentity: "host-A"))
         assert(RegularWeatherProvider.openMeteo.cacheFields(cityID: "city", chinaKey: "china-key")
                == RegularWeatherProvider.openMeteo.cacheFields(cityID: "city", chinaKey: ""))
         assert(RegularWeatherProvider.china.cacheFields(cityID: "city", chinaKey: "")

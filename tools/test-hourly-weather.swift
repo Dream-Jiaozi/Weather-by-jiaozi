@@ -101,6 +101,29 @@ struct TestHourlyWeather {
                 precondition(error.localizedDescription.contains("华风爱科"))
             }
         } catch { preconditionFailure(error.localizedDescription) }
+        try! testQRegularForecastFixtures()
         print("PASS production regular-provider entries: keyless Open, request fallback, partial current, blocked access and separate hourly")
     }
+}
+
+
+func testQRegularForecastFixtures() throws {
+    let current = Data(#"{"metadata":{"attributions":["https://developer.qweather.com/attribution.html"]},"validTime":"2026-12-08T13:20+08:00","temperature":{"value":2.4,"unit":"°C"},"condition":{"code":"405","text":"雨夹雪"},"humidity":0.91,"wind":{"speed":{"value":3,"unit":"m/s"},"direction":{"degree":270}},"pressure":{"value":100200,"unit":"Pa"},"visibility":{"value":7000,"unit":"m"}}"#.utf8)
+    let daily = Data(#"{"days":[{"forecastStartTime":"2026-12-08T06:00+08:00","temperatureMax":{"value":3,"unit":"°C"},"temperatureMin":{"value":-2,"unit":"°C"},"temperatureAvg":{"value":0.7,"unit":"°C"},"daytime":{"condition":{"code":"101","text":"多云"},"precipitation":{"probability":0.3,"amount":{"value":1.7,"unit":"mm"}}},"nighttime":{"precipitation":{"probability":0.45,"amount":{"value":0.2,"unit":"mm"}}}}]}"#.utf8)
+    let hourly = Data(#"{"hours":[{"forecastTime":"2026-12-08T16:00+08:00","temperature":{"value":1.9,"unit":"°C"},"condition":{"code":"100","text":"晴"},"precipitation":{"probability":0}},{"forecastTime":"2026-12-08T15:00+08:00","temperature":{"value":3.5,"unit":"°C"},"condition":{"code":"302","text":"雷阵雨"},"precipitation":{"probability":0.76}},{"forecastTime":"2026-12-08T15:00+08:00","temperature":{"value":3.5,"unit":"K"},"condition":{"code":"302","text":"雷阵雨"}}]}"#.utf8)
+    let parsed = try QRegularWeatherDecoder.forecast(current: current, daily: daily)
+    precondition(parsed.source == RegularWeatherProvider.qWeather.name && parsed.days.count == 1)
+    precondition(parsed.current.temp == 2 && parsed.current.updated == "2026-12-08 13:20")
+    precondition(parsed.current.humidity == 91 && parsed.current.wind == 11)
+    precondition(parsed.metrics.current[.pressure]?.value == 1002 && parsed.metrics.pressureName == "海平面气压")
+    precondition(parsed.metrics.current[.visibility]?.value == 7 && parsed.metrics.current[.feelsLike] == nil)
+    precondition(parsed.metrics.day?.values[.average]?.value == 0.7 && parsed.days.first?.rain == 45)
+    precondition(abs((parsed.metrics.day?.values[.precipitation]?.value ?? -1) - 1.9) < 0.001)
+    precondition(parsed.attributions?.count == 1)
+    let partial = try QRegularWeatherDecoder.forecast(current: current, daily: Data("invalid".utf8))
+    precondition(partial.source == RegularWeatherProvider.qWeather.name && partial.days.isEmpty)
+    let hours = try QRegularWeatherDecoder.hourly(hourly)
+    precondition(hours.points.count == 2 && hours.points.first?.precipitation == 76 && hours.points.last?.precipitation == 0)
+    precondition(hours.points.first?.icon == "storm" && hours.points.last?.icon == "sun")
+    print("PASS: QWeather v1 weather/hourly units and schedule, metadata, partial daily, ordering and missing fields")
 }

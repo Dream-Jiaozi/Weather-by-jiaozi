@@ -39,6 +39,24 @@ struct QWeatherConfig: Equatable, Sendable {
         request(lat: lat, lon: lon, warnings: true)
     }
 
+    enum WeatherProduct: String, CaseIterable { case current, daily, hourly }
+
+    func forecastRequest(_ kind: WeatherProduct, lat: Double, lon: Double) -> URLRequest? {
+        guard let pair = Self.coordinates(lat: lat, lon: lon) else { return nil }
+        var url = URLComponents()
+        url.scheme = "https"; url.host = host
+        url.path = "/weather/v1/" + kind.rawValue + "/" + pair
+        var query = [URLQueryItem(name: "localTime", value: "true"), URLQueryItem(name: "lang", value: "zh")]
+        if kind == .daily { query.append(.init(name: "days", value: "10")) }
+        if kind == .hourly { query.append(.init(name: "hours", value: "24")) }
+        url.queryItems = query
+        guard let endpoint = url.url else { return nil }
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(key, forHTTPHeaderField: "X-QW-Api-Key")
+        return request
+    }
+
     private func request(lat: Double, lon: Double, warnings: Bool) -> URLRequest? {
         guard let pair = Self.coordinates(lat: lat, lon: lon) else { return nil }
         var url = URLComponents()
@@ -102,6 +120,10 @@ enum QWeatherAir {
         let bytes = try await payload(config.warningRequest(lat: lat, lon: lon))
         do { return try QWeatherWarningBatch.decode(bytes) }
         catch { throw QWeatherAirError.badResponse }
+    }
+
+    static func forecastPayload(config: QWeatherConfig, kind: QWeatherConfig.WeatherProduct, lat: Double, lon: Double) async throws -> Data {
+        try await payload(config.forecastRequest(kind, lat: lat, lon: lon))
     }
 
     private static func payload(_ validRequest: URLRequest?) async throws -> Data {
