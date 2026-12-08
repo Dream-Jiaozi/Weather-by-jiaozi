@@ -28,8 +28,17 @@ struct WeatherWidgetProvider: TimelineProvider {
     }
 
     private func entry() async -> WeatherWidgetEntry {
-        guard case .available(let selection) = WidgetWeatherSync.read() else {
-            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "打开 App 完成同步")
+        let selection: WidgetWeatherSelection
+        switch WidgetWeatherSync.read() {
+        case .available(let current): selection = current
+        case .noSharedPermission:
+            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "签名未启用同步")
+        case .locked:
+            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "首次解锁后同步")
+        case .notConfigured:
+            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "请在 App 选择城市")
+        case .unavailable:
+            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "共享钥匙串不可用")
         }
         let report = try? await WeatherAPI.load(selection.city, key: selection.key)
         // A request from the old city or provider must not be shown after a switch.

@@ -32,15 +32,57 @@ private struct WeatherHome: View {
     @State private var flightTarget: LoadID?
     @State private var flightToken: UUID?
     @State private var sheet: Panel?
+    @State private var widgetSyncAlert = false
+    @State private var widgetSyncNote = ""
+    @State private var lastWidgetReload = Date.distantPast
     private var widgetSelection: WidgetWeatherSelection? {
         // Do not send the app's first-launch demo city to the widget.
         guard showingLocation || hasManualCity else { return nil }
         return WidgetWeatherSelection(city: city, key: key)
     }
 
-    @MainActor private func syncWidget() {
-        if WidgetWeatherSync.publish(widgetSelection) {
+    @MainActor private func syncWidget(requestRefresh: Bool = false, showStatus: Bool = false) {
+        if showStatus { widgetSyncAlert = true }
+        // A warm launch briefly has no GPS fix. Do not erase the last real city
+        // or publish the pre-selection demo city while Core Location resolves.
+        let selection: WidgetWeatherSelection?
+        if let widgetSelection {
+            selection = widgetSelection
+        } else if usesLocation, positioning.followAuthorizationReady,
+                  case .available(let previous) = WidgetWeatherSync.read() {
+            selection = WidgetWeatherSelection(city: previous.city, key: key)
+        } else {
+            selection = nil
+        }
+        guard let selection else {
+            if showStatus {
+                switch WidgetWeatherSync.read() {
+                case .noSharedPermission:
+                    widgetSyncNote = "当前签名没有保留共享钥匙串权限。请检查 App 和小组件的签名。"
+                case .locked: widgetSyncNote = "钥匙串还没解锁。解锁手机后再试。"
+                case .unavailable: widgetSyncNote = "无法访问共享钥匙串，请检查签名配置。"
+                default: widgetSyncNote = "还没有要同步的城市。请搜索选一个城市，或打开当前位置。"
+                }
+            }
+            return
+        }
+        switch WidgetWeatherSync.publish(selection) {
+        case .changed:
             WidgetCenter.shared.reloadTimelines(ofKind: WidgetWeatherSync.kind)
+            lastWidgetReload = .now
+            if showStatus { widgetSyncNote = "已写入 \(selection.name) · \(selection.provider)。已请求 iOS 刷新小组件。" }
+        case .unchanged:
+            if requestRefresh && (showStatus || Date().timeIntervalSince(lastWidgetReload) > 60) {
+                WidgetCenter.shared.reloadTimelines(ofKind: WidgetWeatherSync.kind)
+                lastWidgetReload = .now
+            }
+            if showStatus { widgetSyncNote = "已写入 \(selection.name) · \(selection.provider)。若小组件仍报签名权限不足，需检查扩展是否也有同一共享组。" }
+        case .noSharedPermission:
+            if showStatus { widgetSyncNote = "当前签名缺少共享钥匙串权限。App 和小组件需要同一个共享组。" }
+        case .locked:
+            if showStatus { widgetSyncNote = "钥匙串还没解锁。解锁手机后再试。" }
+        case .unavailable:
+            if showStatus { widgetSyncNote = "写入或读回共享钥匙串失败，请检查签名配置。" }
         }
     }
 
@@ -125,10 +167,16 @@ private struct WeatherHome: View {
                             .disabled(loading)
                         Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
                         Button { sheet = .alerts } label: { Label("预警推送", systemImage: "bell") }
+                        Button { syncWidget(requestRefresh: true, showStatus: true) } label: {
+                            Label("检查小组件同步", systemImage: "square.grid.2x2")
+                        }
                     } label: { Label("更多", systemImage: "ellipsis.circle") }
                     .accessibilityLabel("更多")
                 }
             }
+            .alert("小组件同步", isPresented: $widgetSyncAlert) {
+                Button("好", role: .cancel) {}
+            } message: { Text(widgetSyncNote) }
             .sheet(item: $sheet) { item in
                 switch item {
                 case .cities:
@@ -163,7 +211,7 @@ private struct WeatherHome: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     if usesLocation { positioning.refresh() }
-                    syncWidget()
+                    syncWidget(requestRefresh: true)
                     push.renew()
                 }
             }
@@ -567,6 +615,10 @@ private func symbol(_ icon: String) -> String {
 private final class CurrentPosition: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var city: City?
     @Published private(set) var status = "定位中，暂显示常用城市"
+    var followAuthorizationReady: Bool {
+        manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
+    }
+
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private var lastRequest = Date.distantPast

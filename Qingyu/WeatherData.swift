@@ -404,7 +404,13 @@ enum WidgetWeatherSync {
     enum ReadResult {
         case available(WidgetWeatherSelection)
         case notConfigured
-        case keychainUnavailable
+        case locked
+        case noSharedPermission
+        case unavailable
+    }
+
+    enum WriteResult {
+        case changed, unchanged, locked, noSharedPermission, unavailable
     }
 
     private static func identityQuery() -> [String: Any] {
@@ -447,35 +453,59 @@ enum WidgetWeatherSync {
         ]
     }
 
+    /// An unauthorized scoped read can be reported as "item not found".
+    /// A marker with no user data distinguishes missing permission from no city.
+    private static func checkSharedWrite(_ base: [String: Any]) -> OSStatus {
+        var marker = base
+        marker[kSecAttrAccount as String] = "shared-permission-check-v1"
+        marker[kSecValueData as String] = Data([1])
+        marker[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(marker as CFDictionary, nil)
+        return status == errSecDuplicateItem ? errSecSuccess : status
+    }
+
     static func read() -> ReadResult {
-        guard var query = keychainQuery() else { return .keychainUnavailable }
+        guard let base = keychainQuery() else { return .unavailable }
+        var query = base
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         switch SecItemCopyMatching(query as CFDictionary, &result) {
         case errSecSuccess:
-            guard let data = result as? Data, let record = WidgetWeatherSelection.decode(data) else { return .notConfigured }
+            guard let data = result as? Data, let record = WidgetWeatherSelection.decode(data) else { return .unavailable }
             return .available(record)
-        case errSecItemNotFound: return .notConfigured
-        default: return .keychainUnavailable
+        case errSecItemNotFound:
+            switch checkSharedWrite(base) {
+            case errSecSuccess: return .notConfigured
+            case errSecMissingEntitlement: return .noSharedPermission
+            case errSecInteractionNotAllowed: return .locked
+            default: return .unavailable
+            }
+        case errSecMissingEntitlement: return .noSharedPermission
+        case errSecInteractionNotAllowed: return .locked
+        default: return .unavailable
         }
     }
 
-    /// Returns true only when a new selection was committed or the old one removed.
-    static func publish(_ selection: WidgetWeatherSelection?) -> Bool {
-        let prior = read()
-        if case .available(let existing) = prior, existing == selection { return false }
-        guard let query = keychainQuery() else { return false }
-        guard let selection else { return SecItemDelete(query as CFDictionary) == errSecSuccess }
-        guard let data = try? JSONEncoder().encode(selection) else { return false }
+    static func publish(_ selection: WidgetWeatherSelection) -> WriteResult {
+        if case .available(let existing) = read(), existing == selection { return .unchanged }
+        guard let query = keychainQuery(), let data = try? JSONEncoder().encode(selection) else { return .unavailable }
         let update = [kSecValueData as String: data] as CFDictionary
-        let status = SecItemUpdate(query as CFDictionary, update)
-        if status == errSecSuccess { return true }
-        if status != errSecItemNotFound { return false }
-        var insert = query
-        insert[kSecValueData as String] = data
-        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        if SecItemAdd(insert as CFDictionary, nil) == errSecSuccess { return true }
-        return SecItemUpdate(query as CFDictionary, update) == errSecSuccess
+        var status = SecItemUpdate(query as CFDictionary, update)
+        if status == errSecItemNotFound {
+            var insert = query
+            insert[kSecValueData as String] = data
+            insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(insert as CFDictionary, nil)
+            if status == errSecDuplicateItem { status = SecItemUpdate(query as CFDictionary, update) }
+        }
+        switch status {
+        case errSecSuccess:
+            guard case .available(let verified) = read(), verified == selection else { return .unavailable }
+            return .changed
+        case errSecMissingEntitlement: return .noSharedPermission
+        case errSecInteractionNotAllowed: return .locked
+        default: return .unavailable
+        }
     }
 }
