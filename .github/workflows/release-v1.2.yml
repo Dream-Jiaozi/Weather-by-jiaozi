@@ -2,14 +2,14 @@ name: Publish Qingyu 1.2
 on:
   push:
     branches: [main]
-    paths: ['releases/v1.2.md']
+    paths: ['releases/v1.2.md', '.github/workflows/release-v1.2.yml']
   workflow_dispatch:
 permissions:
   contents: read
 concurrency: qingyu-release-v1-2
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -19,6 +19,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: platforms;android-36 build-tools;35.0.0
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
@@ -26,7 +29,6 @@ jobs:
       - name: Assemble and verify Android APK
         shell: bash
         run: |
-          sdkmanager "platforms;android-36" "build-tools;35.0.0"
           gradle --project-dir android :app:assembleDebug --no-daemon
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose "$apk"
