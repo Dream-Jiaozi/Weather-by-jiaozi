@@ -876,6 +876,8 @@ private struct AlertPushSettings: View {
                 Section {
                     Text("订阅固定地区的橙色和红色预警。服务端只接收地区代码和 APNs 设备令牌，不接收 GPS 坐标。需要自建服务和支持 APNs 的签名；不替代官方应急通知。")
                         .font(.footnote)
+                    Text("晴屿天气 " + (Bundle.main.object(forInfoDictionaryKey: "QingyuDisplayVersion") as? String ?? "1.3.2beta"))
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             .disabled(push.busy)
@@ -943,6 +945,11 @@ private struct LocalNotificationsSections: View {
     private func updateStatus() async {
         let center = UNUserNotificationCenter.current()
         permission = (await center.notificationSettings()).authorizationStatus
+        if testDue == nil,
+           let pending = (await center.pendingNotificationRequests()).first(where: { $0.identifier == LocalNotificationTest.requestID }),
+           let trigger = pending.trigger as? UNTimeIntervalNotificationTrigger {
+            testDue = trigger.nextTriggerDate()
+        }
     }
 
     private func authorize() async -> Bool {

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>QingyuDisplayVersion</key>
+	<string>1.3.2beta</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于显示当前位置的天气。仅在使用 App 时定位，不在后台跟踪。</string>
 	<key>CFBundleURLTypes</key>
