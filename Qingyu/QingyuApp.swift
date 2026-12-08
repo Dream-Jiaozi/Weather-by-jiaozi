@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import CoreLocation
 import CryptoKit
 import UIKit
@@ -127,6 +128,7 @@ private struct WeatherHome: View {
     @State private var flightTarget: LoadID?
     @State private var flightToken: UUID?
     @State private var sheet: Panel?
+    @State private var hourlyTarget: HourlyTarget?
     @State private var widgetRecipient: String?
     @State private var showWidgetGrant = false
     @State private var showWidgetCopyResult = false
@@ -149,8 +151,13 @@ private struct WeatherHome: View {
         showWidgetCopyResult = true
     }
 
+    private struct HourlyTarget {
+        let city: City
+        let key: String
+    }
+
     enum Panel: String, Identifiable {
-        case cities, sources, alerts
+        case cities, sources, alerts, hourly
         var id: String { rawValue }
     }
 
@@ -187,8 +194,9 @@ private struct WeatherHome: View {
                                             .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                                     } label: { Text(alert.title).font(.subheadline.weight(.semibold)) }
                                 }
-                            }.padding(15).weatherPanel(radius: 23)
+                            }.padding(15).weatherPanel(radius: 23, snowLanding: true)
                         }
+                        hourlyButton
                         if !forecast.days.isEmpty { week(forecast.days) }
                         metrics(forecast.current)
                     } else if loading {
@@ -196,6 +204,8 @@ private struct WeatherHome: View {
                             Text(city.name).font(.largeTitle)
                             ProgressView("读取天气…").tint(.white)
                         }.frame(maxWidth: .infinity).padding(.vertical, 56)
+                    } else {
+                        hourlyButton
                     }
 
                     HStack {
@@ -214,7 +224,25 @@ private struct WeatherHome: View {
             }
             .scrollBounceBehavior(.always)
             .refreshable { await reload() }
+            .backgroundPreferenceValue(WeatherSurfaceBounds.self) { anchors in
+                if let kind = forecast?.current.icon, ["rain", "storm", "snow"].contains(kind) {
+                    GeometryReader { proxy in
+                        WeatherParticles(kind: kind, surfaces: anchors.map { proxy[$0] }, layer: .sky,
+                                         running: scenePhase == .active && sheet == nil)
+                    }
+                    .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .background(backdrop.ignoresSafeArea())
+            .overlayPreferenceValue(WeatherSurfaceBounds.self) { anchors in
+                if forecast?.current.icon == "snow" {
+                    GeometryReader { proxy in
+                        WeatherParticles(kind: "snow", surfaces: anchors.map { proxy[$0] }, layer: .cardRims,
+                                         running: scenePhase == .active && sheet == nil)
+                    }
+                    .clipped().allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -270,6 +298,8 @@ private struct WeatherHome: View {
                         key = next
                         revision += 1
                     }
+                case .hourly:
+                    if let hourlyTarget { HourlyDetail(city: hourlyTarget.city, key: hourlyTarget.key) }
                 case .alerts:
                     AlertPushSettings(city: city, locationKey: reportCity.map { LoadID($0, key, revision) } == LoadID(city, key, revision) && reportKey == key ? alertQuery : nil,
                                       currentAlerts: reportCity == city && reportKey == key ? (alerts ?? []) : [])
@@ -311,6 +341,33 @@ private struct WeatherHome: View {
         }
     }
 
+    private var hourlyButton: some View {
+        Button {
+            var destination = city
+            if reportCity == city && reportKey == key {
+                destination.locationKey = forecast?.locationKey ?? city.locationKey
+            }
+            hourlyTarget = HourlyTarget(city: destination, key: key)
+            sheet = .hourly
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "chart.xyaxis.line")
+                    .font(.title3.weight(.medium)).frame(width: 30)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("逐小时天气").font(.headline)
+                    Text("查看未来 24 小时气温与降水概率")
+                        .font(.footnote).foregroundStyle(.white.opacity(0.79))
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+            }
+            .foregroundStyle(.white)
+            .padding(16).weatherPanel(radius: 24, snowLanding: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("打开可滑动查看的逐小时预报")
+    }
+
     private var backdrop: some View {
         let theme = forecast?.current.icon ?? "cloud"
         let sky: [Color]
@@ -318,7 +375,8 @@ private struct WeatherHome: View {
         switch theme {
         case "sun": sky = [Color(red:0.10,green:0.30,blue:0.63), Color(red:0.26,green:0.56,blue:0.80), Color(red:0.11,green:0.32,blue:0.55)]; glow = .orange
         case "night": sky = [Color(red:0.03,green:0.07,blue:0.19), Color(red:0.10,green:0.18,blue:0.36), Color(red:0.05,green:0.11,blue:0.25)]; glow = .indigo
-        case "snow", "fog": sky = [Color(red:0.21,green:0.32,blue:0.49), Color(red:0.43,green:0.55,blue:0.66), Color(red:0.21,green:0.36,blue:0.48)]; glow = .white
+        case "snow": sky = [Color(red:0.42,green:0.57,blue:0.73), Color(red:0.32,green:0.47,blue:0.63), Color(red:0.18,green:0.33,blue:0.51)]; glow = .white
+        case "fog": sky = [Color(red:0.21,green:0.32,blue:0.49), Color(red:0.43,green:0.55,blue:0.66), Color(red:0.21,green:0.36,blue:0.48)]; glow = .white
         case "rain", "storm": sky = [Color(red:0.09,green:0.14,blue:0.22), Color(red:0.24,green:0.33,blue:0.45), Color(red:0.13,green:0.22,blue:0.30)]; glow = .cyan
         default: sky = [Color(red:0.15,green:0.28,blue:0.49), Color(red:0.34,green:0.51,blue:0.68), Color(red:0.15,green:0.30,blue:0.49)]; glow = .white
         }
@@ -326,20 +384,20 @@ private struct WeatherHome: View {
             LinearGradient(colors: sky, startPoint: .top, endPoint: .bottom)
             RadialGradient(colors: [glow.opacity(theme == "sun" ? 0.44 : 0.26), .clear], center: .topTrailing, startRadius: 0, endRadius: 420)
             RadialGradient(colors: [Color.white.opacity(theme == "night" ? 0.09 : 0.21), .clear], center: UnitPoint(x: 0.10, y: 0.36), startRadius: 5, endRadius: 250)
-            if ["night","rain","storm","snow"].contains(theme) {
+            if theme == "snow" {
+                RadialGradient(colors: [.white.opacity(0.26), .clear],
+                    center: UnitPoint(x: 0.18, y: 0.08), startRadius: 12, endRadius: 215)
+                RadialGradient(colors: [Color(red:0.71, green:0.84, blue:0.97).opacity(0.32), .clear],
+                    center: UnitPoint(x: 0.85, y: 0.30), startRadius: 30, endRadius: 270)
+            }
+            if theme == "night" {
                 Canvas { ctx, size in
                     for i in 0..<48 {
                         let x = size.width * CGFloat(i * 47 % 101) / 101
                         let y = size.height * CGFloat(i * 73 % 97) / 97
-                        if theme == "rain" || theme == "storm" {
-                            var line = Path()
-                            line.move(to: CGPoint(x:x,y:y))
-                            line.addLine(to: CGPoint(x:x-4,y:y+12))
-                            ctx.stroke(line, with: .color(.white.opacity(0.12)), lineWidth: 1)
-                        } else {
-                            let dot = CGFloat(i % 3 + 1)
-                            ctx.fill(Path(ellipseIn:CGRect(x:x,y:y,width:dot,height:dot)), with: .color(.white.opacity(i % 4 == 0 ? 0.43 : 0.19)))
-                        }
+                        let dot = CGFloat(i % 3 + 1)
+                        ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: dot, height: dot)),
+                                 with: .color(.white.opacity(i % 4 == 0 ? 0.43 : 0.19)))
                     }
                 }
             }
@@ -457,7 +515,7 @@ private struct WeatherHome: View {
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(13).weatherPanel(radius: 19)
+        .padding(13).weatherPanel(radius: 19, snowLanding: true)
         .accessibilityElement(children: .combine)
     }
 
@@ -490,7 +548,7 @@ private struct WeatherHome: View {
                 .accessibilityElement(children: .combine)
             }
         }
-        .padding(15).weatherPanel(radius: 24)
+        .padding(15).weatherPanel(radius: 24, snowLanding: true)
     }
 
     private func temperatureTrack(_ day: WeatherDay, baseline: Int, top: Int) -> some View {
@@ -654,10 +712,15 @@ private enum SavedCity {
 }
 
 private extension View {
-    func weatherPanel(radius: CGFloat) -> some View {
+    @ViewBuilder func weatherPanel(radius: CGFloat, snowLanding: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return background(.black.opacity(0.26), in: shape)
+        let panel = background(.black.opacity(0.26), in: shape)
             .overlay { shape.strokeBorder(.white.opacity(0.15), lineWidth: 1) }
+        if snowLanding {
+            panel.anchorPreference(key: WeatherSurfaceBounds.self, value: .bounds) { [$0] }
+        } else {
+            panel
+        }
     }
 
     @ViewBuilder func liquidControl() -> some View {
@@ -1090,5 +1153,300 @@ private struct LocalNotificationsSections: View {
             do { testDue = try await LocalNotificationTest.schedule(delay: delay) }
             catch { feedback = "测试通知没有安排成功，请稍后重试。" }
         }
+    }
+}
+
+private struct HourlyDetail: View {
+    let city: City
+    let key: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var report: HourlyWeatherReport?
+    @State private var problem: String?
+    @State private var revision = 0
+    @State private var selectedTime: Date?
+    @State private var measure: Measure = .temperature
+    @State private var showList = false
+
+    private enum Measure: String, CaseIterable, Identifiable {
+        case temperature = "气温"
+        case feels = "体感温度"
+        var id: Self { self }
+        func value(_ p: HourlyWeatherPoint) -> Double? { self == .temperature ? p.temperature : p.feelsLike }
+    }
+
+    private struct Sample: Identifiable {
+        let time: Date
+        let value: Double
+        let segment: Int
+        var id: Date { time }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let report {
+                        details(report)
+                    } else if let problem {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("逐小时预报未加载", systemImage: "exclamationmark.circle").font(.headline)
+                            Text(problem).foregroundStyle(.secondary)
+                            Button("重试") { revision += 1 }.buttonStyle(.borderedProminent)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(18).weatherPanel(radius: 20)
+                    } else {
+                        ProgressView("读取逐小时预报…").frame(maxWidth: .infinity).padding(30)
+                    }
+                }
+                .frame(maxWidth: 660).frame(maxWidth: .infinity)
+                .padding(18)
+            }
+            .background(LinearGradient(colors: [Color(red: 0.07, green: 0.18, blue: 0.35), Color(red: 0.03, green: 0.08, blue: 0.20)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+            .navigationTitle("逐小时天气")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+        }
+        .preferredColorScheme(.dark)
+        .task(id: revision) {
+            problem = nil
+            do {
+                let result = try await WeatherAPI.loadHourly(city, key: key)
+                try Task.checkCancellation()
+                report = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                problem = message(error)
+            }
+        }
+    }
+
+    private func details(_ report: HourlyWeatherReport) -> some View {
+        let points = report.points
+        let active = nearest(points)
+        let hasFeels = points.contains { $0.feelsLike != nil }
+        return VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(city.name).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if !city.region.isEmpty && city.region != city.name {
+                    Text(city.region).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text("未来 24 小时 · 地区当地时间").font(.footnote).foregroundStyle(.secondary)
+            }
+            if let active {
+                selectedReadout(active, zone: report.timeZone)
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("温度类型", selection: $measure) {
+                    Text(Measure.temperature.rawValue).tag(Measure.temperature)
+                    Text(Measure.feels.rawValue).tag(Measure.feels).disabled(!hasFeels)
+                }
+                .pickerStyle(.segmented)
+                if !hasFeels {
+                    Text("该数据源未返回逐小时体感温度。").font(.footnote).foregroundStyle(.secondary)
+                }
+                conditionStrip(points, zone: report.timeZone)
+                let temperature = samples(points, using: measure.value)
+                if temperature.isEmpty {
+                    Text("此时段暂无\(measure.rawValue)数据。").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    temperatureChart(temperature, active: active, zone: report.timeZone, extent: dateExtent(points))
+                    if let low = temperature.map(\.value).min(), let high = temperature.map(\.value).max() {
+                        Text("图中范围：最低 \(degree(low)) · 最高 \(degree(high))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                Text("轻触或横向滑动图表查看每小时数值").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(14).weatherPanel(radius: 22)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Label("降水概率", systemImage: "drop.fill").font(.headline).accessibilityAddTraits(.isHeader)
+                let precipitation = samples(points) { $0.precipitation.map(Double.init) }
+                if precipitation.isEmpty {
+                    Text("该数据源未返回逐小时降水概率。").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    precipitationChart(precipitation, active: active, zone: report.timeZone, extent: dateExtent(points))
+                }
+                Text("概率以百分比显示，不是降水量。").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(14).weatherPanel(radius: 22)
+
+            DisclosureGroup("逐小时数值列表", isExpanded: $showList) {
+                ForEach(points) { point in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(timeLabel(point.time, zone: report.timeZone, showsDate: true))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(point.condition).font(.subheadline)
+                        Spacer(minLength: 4)
+                        Text(degree(measure.value(point))).font(.subheadline.monospacedDigit())
+                        Text(point.precipitation.map { "\($0)%" } ?? "—").font(.caption.monospacedDigit()).foregroundStyle(.cyan)
+                    }
+                    .padding(.vertical, 5)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(14).weatherPanel(radius: 20)
+            Link(destination: URL(string: key.isEmpty ? "https://open-meteo.com/" : "https://platform.weathercn.com/")!) {
+                Label("预报来源：\(report.source)", systemImage: "arrow.up.right").font(.caption)
+            }
+        }
+    }
+
+    private func selectedReadout(_ point: HourlyWeatherPoint, zone: TimeZone) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: symbol(point.icon)).symbolRenderingMode(.multicolor).font(.title)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(timeLabel(point.time, zone: zone, showsDate: true)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                Text(point.condition).font(.headline)
+                Text("降水概率 " + (point.precipitation.map { "\($0)%" } ?? "—")).font(.caption).foregroundStyle(.cyan)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(degree(measure.value(point))).font(.system(.largeTitle,design:.rounded).weight(.medium)).monospacedDigit()
+                Text(measure.rawValue).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(14).weatherPanel(radius: 22)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func conditionStrip(_ points: [HourlyWeatherPoint], zone: TimeZone) -> some View {
+        let total = min(points.count, 6)
+        let chips = (0..<total).map { points[$0 * max(0,points.count - 1) / max(1,total - 1)] }
+        return HStack(spacing: 3) {
+            ForEach(chips) { point in
+                Button { selectedTime = point.time } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: symbol(point.icon)).symbolRenderingMode(.multicolor)
+                            .font(.system(size: 17)).accessibilityHidden(true)
+                        Text(timeLabel(point.time, zone: zone)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(timeLabel(point.time, zone: zone, showsDate: true) + " " + point.condition)
+            }
+        }
+    }
+
+    private func temperatureChart(_ values: [Sample], active: HourlyWeatherPoint?, zone: TimeZone, extent: ClosedRange<Date>) -> some View {
+        let low = values.map(\.value).min() ?? 0
+        let high = values.map(\.value).max() ?? 1
+        return Chart {
+            if let active {
+                RuleMark(x: .value("时刻", active.time))
+                    .foregroundStyle(Color.white.opacity(0.36)).lineStyle(StrokeStyle(lineWidth: 1))
+            }
+            ForEach(values) { sample in
+                AreaMark(x: .value("时刻", sample.time), yStart: .value("图表下界", low - 2),
+                         yEnd: .value(measure.rawValue, sample.value), series: .value("时段", sample.segment))
+                    .foregroundStyle(LinearGradient(colors: [Color.mint.opacity(0.46), Color.mint.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+                    .accessibilityHidden(true)
+            }
+            ForEach(values) { sample in
+                LineMark(x: .value("时刻", sample.time), y: .value(measure.rawValue, sample.value), series: .value("时段", sample.segment))
+                    .foregroundStyle(Color.mint).lineStyle(StrokeStyle(lineWidth: 3))
+                    .accessibilityLabel(Text(timeLabel(sample.time, zone: zone, showsDate: true)))
+                    .accessibilityValue(Text(degree(sample.value)))
+                PointMark(x: .value("时刻", sample.time), y: .value(measure.rawValue, sample.value))
+                    .foregroundStyle(sample.time == active?.time ? Color.white : Color.mint)
+                    .symbolSize(sample.time == active?.time ? 70 : 12)
+                    .accessibilityHidden(true)
+            }
+        }
+        .chartXScale(domain: extent)
+        .chartYScale(domain: (low - 2)...(high + 2))
+        .chartXSelection(value: $selectedTime)
+        .chartXAxis { timeAxis(zone) }
+        .chartYAxis {
+            AxisMarks(position: .trailing) { value in
+                AxisGridLine()
+                AxisValueLabel { if let d = value.as(Double.self) { Text(degree(d)) } }
+            }
+        }
+        .frame(height: 190).accessibilityLabel("逐小时\(measure.rawValue)图")
+    }
+
+    private func precipitationChart(_ values: [Sample], active: HourlyWeatherPoint?, zone: TimeZone, extent: ClosedRange<Date>) -> some View {
+        Chart {
+            if let active {
+                RuleMark(x: .value("时刻", active.time))
+                    .foregroundStyle(Color.white.opacity(0.36)).lineStyle(StrokeStyle(lineWidth: 1))
+            }
+            ForEach(values) { sample in
+                AreaMark(x: .value("时刻", sample.time), yStart: .value("图表下界", 0.0),
+                         yEnd: .value("降水概率", sample.value), series: .value("时段", sample.segment))
+                    .foregroundStyle(LinearGradient(colors: [Color.cyan.opacity(0.48), Color.cyan.opacity(0.05)], startPoint: .top, endPoint: .bottom))
+                    .accessibilityHidden(true)
+            }
+            ForEach(values) { sample in
+                LineMark(x: .value("时刻", sample.time), y: .value("降水概率", sample.value), series: .value("时段", sample.segment))
+                    .foregroundStyle(Color.cyan).lineStyle(StrokeStyle(lineWidth: 2))
+                    .accessibilityLabel(Text(timeLabel(sample.time, zone: zone, showsDate: true)))
+                    .accessibilityValue(Text("\(Int(sample.value))%"))
+                PointMark(x: .value("时刻", sample.time), y: .value("降水概率", sample.value))
+                    .foregroundStyle(sample.time == active?.time ? Color.white : Color.cyan)
+                    .symbolSize(sample.time == active?.time ? 52 : 8)
+                    .accessibilityHidden(true)
+            }
+        }
+        .chartXScale(domain: extent)
+        .chartYScale(domain: 0.0...100.0)
+        .chartXSelection(value: $selectedTime)
+        .chartXAxis { timeAxis(zone) }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: [0.0,25.0,50.0,75.0,100.0]) { value in
+                AxisGridLine()
+                AxisValueLabel { if let d = value.as(Double.self) { Text("\(Int(d))%") } }
+            }
+        }
+        .frame(height: 140).accessibilityLabel("逐小时降水概率图")
+    }
+
+    private func timeAxis(_ zone: TimeZone) -> some AxisContent {
+        AxisMarks(values: .automatic(desiredCount: 5)) { value in
+            AxisGridLine()
+            AxisValueLabel { if let time = value.as(Date.self) { Text(timeLabel(time, zone: zone)) } }
+        }
+    }
+
+    private func samples(_ points: [HourlyWeatherPoint], using field: (HourlyWeatherPoint) -> Double?) -> [Sample] {
+        var last: Date?
+        var segment = 0
+        return points.compactMap { p in
+            guard let value = field(p) else { last = nil; return nil }
+            if let last {
+                if p.time.timeIntervalSince(last) > 90 * 60 { segment += 1 }
+            } else { segment += 1 }
+            last = p.time
+            return Sample(time: p.time, value: value, segment: segment)
+        }
+    }
+
+    private func nearest(_ points: [HourlyWeatherPoint]) -> HourlyWeatherPoint? {
+        guard let selectedTime else { return points.first }
+        return points.min { abs($0.time.timeIntervalSince(selectedTime)) < abs($1.time.timeIntervalSince(selectedTime)) }
+    }
+
+    private func dateExtent(_ points: [HourlyWeatherPoint]) -> ClosedRange<Date> {
+        let first = points.first?.time ?? .now
+        let last = points.last?.time ?? first
+        return first...max(last,first.addingTimeInterval(3600))
+    }
+
+    private func timeLabel(_ date: Date, zone: TimeZone, showsDate: Bool = false) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = zone
+        formatter.dateFormat = showsDate ? "M月d日 HH:mm" : "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private func degree(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        return value.formatted(.number.precision(.fractionLength(0...2))) + "°"
     }
 }

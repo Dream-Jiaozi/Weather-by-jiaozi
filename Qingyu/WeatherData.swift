@@ -475,3 +475,129 @@ enum WidgetCredentialLink {
         }
     }
 }
+
+/// A provider forecast point, not a past observation or a daily statistic.
+struct HourlyWeatherPoint: Identifiable {
+    let time: Date
+    let temperature: Double
+    let feelsLike: Double?
+    let precipitation: Int?
+    let condition: String
+    let icon: String
+    var id: Date { time }
+}
+
+struct HourlyWeatherReport {
+    let points: [HourlyWeatherPoint]
+    let timeZone: TimeZone
+    let source: String
+}
+
+extension WeatherAPI {
+    static func loadHourly(_ city: City, key: String) async throws -> HourlyWeatherReport {
+        let serviceKey = try validated(key)
+        guard abs(city.lat) <= 90, abs(city.lon) <= 180 else { throw WeatherFailure("城市坐标无效，请重新选择。") }
+        if serviceKey.isEmpty {
+            let data = try await fetch("api.open-meteo.com", "/v1/forecast", [
+                "latitude": String(city.lat), "longitude": String(city.lon), "timezone": "auto",
+                "timeformat": "unixtime", "forecast_hours": "25",
+                "hourly": "temperature_2m,apparent_temperature,precipitation_probability,weather_code,is_day"
+            ])
+            return try decodeOpenHourly(data)
+        }
+        var id = city.locationKey ?? ""
+        if !keyIsSafe(id) {
+            let coords = String(format: "%.3f,%.3f", locale: Locale(identifier: "en_US_POSIX"), city.lat, city.lon)
+            let raw = try await china("/locations/v1/cities/geoposition/search.json", serviceKey, ["q": coords])
+            id = (raw as? JSON).flatMap(decodeChinaCity)?.locationKey ?? ""
+        }
+        guard keyIsSafe(id) else { throw WeatherFailure("华风爱科无法识别该城市，请重新搜索。") }
+        let data = try await china("/forecasts/v1/hourly/24hour/\(id).json", serviceKey, ["details": "true", "metric": "true"])
+        return try decodeChinaHourly(data)
+    }
+
+    // Keep decoders separately testable without live API keys.
+    static func decodeOpenHourly(_ data: Any, now: Date = .now) throws -> HourlyWeatherReport {
+        guard let document = data as? JSON, let hourly = document.object("hourly") else {
+            throw WeatherFailure("Open-Meteo 没有返回逐小时数据。")
+        }
+        func number(_ field: String, at index: Int) -> Double? {
+            guard let values = hourly[field] as? [Any], values.indices.contains(index) else { return nil }
+            return hourNumber(values[index])
+        }
+        let times = hourly["time"] as? [Any] ?? []
+        let points = times.indices.compactMap { index -> HourlyWeatherPoint? in
+            guard let epoch = hourNumber(times[index]), let temp = number("temperature_2m", at: index) else { return nil }
+            let label = wmo(number("weather_code", at: index).flatMap(boundedCode) ?? -1, night: number("is_day", at: index) == 0)
+            return HourlyWeatherPoint(time: Date(timeIntervalSince1970: epoch), temperature: temp,
+                feelsLike: number("apparent_temperature", at: index), precipitation: probability(number("precipitation_probability", at: index)),
+                condition: label.0, icon: label.1)
+        }
+        let zone = TimeZone(identifier: document.string("timezone")) ?? TimeZone(secondsFromGMT: document.number("utc_offset_seconds") ?? 0) ?? TimeZone(secondsFromGMT: 0)!
+        return try hourlyReport(points, timeZone: zone, source: "Open-Meteo", now: now)
+    }
+
+    static func decodeChinaHourly(_ data: Any, now: Date = .now) throws -> HourlyWeatherReport {
+        guard let raw = data as? [JSON] else { throw WeatherFailure("华风爱科没有返回逐小时数据。") }
+        let iso = ISO8601DateFormatter()
+        let isoFraction = ISO8601DateFormatter()
+        isoFraction.formatOptions.insert(.withFractionalSeconds)
+        let offset = raw.lazy.compactMap { hourZone($0.string("DateTime")) }.first
+        let zone = offset ?? TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 8 * 3600)!
+        let points = raw.compactMap { item -> HourlyWeatherPoint? in
+            let timestamp = item.string("DateTime")
+            let date = hourNumber(item["EpochDateTime"]).map { Date(timeIntervalSince1970: $0) }
+                ?? iso.date(from: timestamp) ?? isoFraction.date(from: timestamp)
+            guard let date, let temp = hourlyCelsius(item.object("Temperature")) else { return nil }
+            let day = item["IsDaylight"] as? Bool ?? true
+            let phrase = item.string("IconPhrase")
+            let local = localCondition(item.localSource, day: day)
+            return HourlyWeatherPoint(time: date, temperature: temp,
+                feelsLike: hourlyCelsius(item.object("RealFeelTemperature")),
+                precipitation: probability(hourNumber(item["PrecipitationProbability"])),
+                condition: local?.0 ?? (phrase.isEmpty ? "未知" : phrase),
+                icon: local?.1 ?? chinaIcon(item.number("WeatherIcon") ?? -1, day: day))
+        }
+        return try hourlyReport(points, timeZone: zone, source: "华风爱科 · 中国天气通", now: now)
+    }
+
+    private static func hourlyReport(_ points: [HourlyWeatherPoint], timeZone: TimeZone, source: String, now: Date) throws -> HourlyWeatherReport {
+        var seen = Set<Date>()
+        let end = now.addingTimeInterval(24 * 3600)
+        let future = points.sorted { $0.time < $1.time }.filter { $0.time >= now && $0.time <= end && seen.insert($0.time).inserted }
+        guard !future.isEmpty else { throw WeatherFailure("该地区暂时没有未来 24 小时内的有效逐小时数据。") }
+        return HourlyWeatherReport(points: Array(future.prefix(24)), timeZone: timeZone, source: source)
+    }
+
+    private static func hourNumber(_ value: Any?) -> Double? {
+        let n = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap { Double($0) }
+        guard let n, n.isFinite, abs(n) <= 10_000_000_000 else { return nil }
+        return n
+    }
+
+    private static func boundedCode(_ d: Double) -> Int? { (0...999).contains(d) ? Int(d) : nil }
+    private static func probability(_ d: Double?) -> Int? {
+        guard let d, (0...100).contains(d) else { return nil }
+        return Int(d.rounded())
+    }
+
+    private static func hourlyCelsius(_ value: JSON?) -> Double? {
+        guard let value, let raw = hourNumber(value["Value"]) else { return nil }
+        let unit = value.string("Unit").uppercased()
+        let c: Double
+        switch unit {
+        case "C", "°C", "": c = raw
+        case "F", "°F": c = (raw - 32) * 5 / 9
+        default: return nil
+        }
+        return (-120...100).contains(c) ? c : nil
+    }
+
+    private static func hourZone(_ text: String) -> TimeZone? {
+        if text.hasSuffix("Z") { return TimeZone(secondsFromGMT: 0) }
+        let suffix = Array(text.suffix(6))
+        guard suffix.count == 6, ["+","-"].contains(suffix[0]), suffix[3] == ":",
+              let hours = Int(String(suffix[1...2])), let minutes = Int(String(suffix[4...5])), hours <= 18, minutes < 60 else { return nil }
+        return TimeZone(secondsFromGMT: (suffix[0] == "-" ? -1 : 1) * (hours * 3600 + minutes * 60))
+    }
+}

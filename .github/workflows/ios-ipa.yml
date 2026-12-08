@@ -7,6 +7,7 @@ on:
       - "Qingyu/**"
       - "QingyuWidget/**"
       - "tools/test-widget-sync.swift"
+      - "tools/test-hourly-weather.swift"
       - "Qingyu.xcodeproj/**"
       - "tools/build-unsigned-ipa.sh"
       - ".github/workflows/ios-ipa.yml"
@@ -28,6 +29,10 @@ jobs:
         run: |
           xcrun swiftc Qingyu/WeatherData.swift tools/test-widget-sync.swift -o /tmp/qingyu-widget-sync
           /tmp/qingyu-widget-sync
+      - name: Check hourly weather response decoding
+        run: |
+          xcrun swiftc Qingyu/WeatherData.swift tools/test-hourly-weather.swift -o /tmp/qingyu-test-hourly
+          /tmp/qingyu-test-hourly
       - name: Compile device app and package IPA
         run: bash tools/build-unsigned-ipa.sh
       - uses: actions/upload-artifact@v4
