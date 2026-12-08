@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -135,8 +136,10 @@ private fun WeatherScreen(activity: ComponentActivity) {
         catch (e:Exception) { if (generation.get()==ticket) error=presentError(e) }
         finally { if (generation.get()==ticket) busy=false }
     }
-    Scaffold(topBar={
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start=20.dp,end=16.dp,top=8.dp,bottom=4.dp)) {
+    Scaffold(contentWindowInsets = WindowInsets.safeDrawing, topBar={
+        Column(Modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(start=20.dp,end=16.dp,top=8.dp,bottom=4.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick={page="city"}, modifier=Modifier.semantics { contentDescription="搜索城市" }) {
                     val ink=MaterialTheme.colorScheme.onSurface
@@ -164,8 +167,20 @@ private fun WeatherScreen(activity: ComponentActivity) {
             }
         }
     }) { inset ->
-        PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,modifier=Modifier.fillMaxSize().padding(inset)) {
-        LazyColumn(contentPadding=PaddingValues(horizontal=18.dp,vertical=12.dp),
+        val direction = LocalLayoutDirection.current
+        val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val gestureBottom = WindowInsets.mandatorySystemGestures.asPaddingValues().calculateBottomPadding()
+        val bottomClearance = maxOf(inset.calculateBottomPadding(), navigationBottom, gestureBottom)
+        val background = MaterialTheme.colorScheme.background
+        Box(Modifier.fillMaxSize()) {
+        // Keep the scroll viewport edge-to-edge. The last item gets the bottom inset as scrollable space.
+        PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,
+            modifier=Modifier.fillMaxSize().padding(
+                start=inset.calculateStartPadding(direction),
+                top=inset.calculateTopPadding(),
+                end=inset.calculateEndPadding(direction)
+            ).consumeWindowInsets(inset)) {
+        LazyColumn(contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,bottom=bottomClearance+12.dp),
             modifier=Modifier.fillMaxSize(),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             item {
@@ -218,6 +233,12 @@ private fun WeatherScreen(activity: ComponentActivity) {
                     }.padding(vertical=10.dp),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
                 }
             }
+        }
+        }
+        if (navigationBottom > 0.dp) {
+            // The bar remains legible without a solid band abruptly cutting off the scrolling cards.
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(navigationBottom)
+                .background(Brush.verticalGradient(listOf(background.copy(alpha=0f),background))))
         }
         }
     }
