@@ -24,6 +24,8 @@ struct BriefForecastHour: Sendable {
 struct BriefAirObservation: Sendable {
     var observedAt: Date
     var category: String
+    var isFetchTime = false
+    var validUntil: Date? = nil
 }
 
 struct BriefNotificationEntry: Sendable {
@@ -58,7 +60,8 @@ enum WeatherBriefPlan {
                 let closeHour = reading.flatMap { abs($0.date.timeIntervalSince(due)) <= 30 * 60 ? $0 : nil }
                 let recentlyObserved = air.flatMap { reading in
                     let age = due.timeIntervalSince(reading.observedAt)
-                    return reading.observedAt <= now && (0...observationFreshness).contains(age) ? reading : nil
+                    let hasNotExpired = reading.validUntil.map { due < $0 } ?? true
+                    return hasNotExpired && reading.observedAt <= now && (0...observationFreshness).contains(age) ? reading : nil
                 }
                 let text = body(city: city, forecast: closeHour, air: recentlyObserved, zone: calendar.timeZone)
                 entries.append(.init(id: prefix + period.rawValue + "-" + String(ordinal), date: due, title: period.title, body: text))
@@ -82,7 +85,8 @@ enum WeatherBriefPlan {
             f.calendar = Calendar(identifier: .gregorian)
             f.timeZone = zone
             f.dateFormat = "HH:mm"
-            return "空气质量：\(reading.category)（\(f.string(from: reading.observedAt)) 观测）"
+            let timeType = reading.isFetchTime ? "获取" : "观测"
+            return "空气质量：\(reading.category)（\(f.string(from: reading.observedAt)) \(timeType)）"
         } ?? "空气质量暂无近期观测"
         return "\(name) · \(condition)｜\(feelsText)｜\(airText)"
     }

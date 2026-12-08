@@ -14,7 +14,8 @@ struct QWeatherConfig: Equatable, Sendable {
         guard let url = URLComponents(string: candidate), url.scheme == "https", let host = url.host,
               url.path.isEmpty || url.path == "/",
               url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
-              host.range(of: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.qweatherapi\\.com$", options: .regularExpression) != nil,
+              host.utf8.count <= 253,
+              host.range(of: "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+qweatherapi\\.com$", options: .regularExpression) != nil,
               (4...256).contains(clean.utf8.count), clean.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
         self.host = host
         self.key = clean

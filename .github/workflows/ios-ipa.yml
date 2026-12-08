@@ -56,3 +56,45 @@ jobs:
           path: dist/Qingyu-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
+  publish-ios-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/ios-1.5.0-build' && startsWith(github.event.head_commit.message, 'Prepare Qingyu iOS 1.5.0 hybrid release') && github.repository == 'Dream-Jiaozi/Weather-by-jiaozi'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Qingyu-unsigned-ipa
+          path: verified-input
+      - name: Verify unsigned iOS app and widget version and archive structure
+        run: |
+          python3 tools/verify-hybrid-release.py verified-input/Qingyu-unsigned.ipa Qingyu-iOS-1.5.0-hybrid-unsigned.ipa 16
+          sha256sum Qingyu-iOS-1.5.0-hybrid-unsigned.ipa > SHA256SUMS.txt
+      - name: Publish approved iOS-only release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = Dream-Jiaozi/Weather-by-jiaozi
+          if gh release view v1.5.0-ios >/dev/null 2>&1; then
+            echo 'The release already exists; not replacing existing files.'
+            exit 1
+          fi
+          cat > qingyu-ios-release-notes.md <<'EOF'
+          晴屿天气 iOS 1.5.0（build 16），仅 iOS。
+
+          - 中国天气提供常规天气与预警，和风天气提供中国口径 AQI 和污染物。
+          - 空气质量按城市缓存 60 分钟；未过期时下拉不重复请求。各模块独立显示数据来源、时间与加载结果。
+          - 日出、日落与月相由本机估算；天气报保留自定义早晚时间。
+          - 两组 API 凭据均由用户在 App 内自行配置，安装包不包含凭据。
+
+          IPA 未签名，请自行签名后安装。附 SHA-256 校验文件。未在 iPhone 真机联调用户 API Key。
+          EOF
+          gh release create v1.5.0-ios --target "$GITHUB_SHA" --title "晴屿天气 iOS 1.5.0" --notes-file qingyu-ios-release-notes.md --latest=false \
+            'Qingyu-iOS-1.5.0-hybrid-unsigned.ipa#iOS 1.5.0 未签名 IPA' 'SHA256SUMS.txt#SHA-256 校验'

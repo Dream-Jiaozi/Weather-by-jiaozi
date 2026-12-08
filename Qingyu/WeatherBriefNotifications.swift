@@ -7,7 +7,7 @@ import UserNotifications
 enum WeatherBriefNotifications {
     private static var pendingUpdate: Task<Void, Never>?
 
-    static func replace(city: City, hourly: HourlyWeatherReport?, air: AirQualityCN?) {
+    static func replace(city: City, hourly: HourlyWeatherReport?, air: AirQualityCN?, airFetchedAt: Date? = nil) {
         let defaults = UserDefaults.standard
         let prefs = Dictionary(uniqueKeysWithValues: BriefPeriod.allCases.filter { defaults.bool(forKey: $0.enabledKey) }
             .map { ($0, $0.readMinute(defaults)) })
@@ -26,7 +26,10 @@ enum WeatherBriefNotifications {
             guard !Task.isCancelled, LocalNotificationTest.mayDeliver(status) else { return }
             let hours = hourly?.points.map { BriefForecastHour(date: $0.time, condition: $0.condition, feels: $0.feelsLike) } ?? []
             let observed = air.flatMap { aq in
-                aq.observedAt.map { BriefAirObservation(observedAt: $0, category: aq.category) }
+                (aq.observedAt ?? airFetchedAt).map {
+                    BriefAirObservation(observedAt: $0, category: aq.category, isFetchTime: aq.observedAt == nil,
+                                        validUntil: airFetchedAt?.addingTimeInterval(3600))
+                }
             }
             let calendar = Calendar.current
             let isDistrict = city.region.hasSuffix("区") && !city.region.hasSuffix("自治区") && !city.region.hasSuffix("特别行政区")

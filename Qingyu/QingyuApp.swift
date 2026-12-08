@@ -592,7 +592,8 @@ private struct WeatherHome: View {
     @MainActor private func rescheduleBriefs() {
         let selected = city
         let matching = reportCity.map { LoadID($0, reportKey ?? "", 0) } == LoadID(selected, key, 0)
-        WeatherBriefNotifications.replace(city: selected, hourly: matching ? hourlyPreview : nil, air: selectedAir?.value)
+        WeatherBriefNotifications.replace(city: selected, hourly: matching ? hourlyPreview : nil,
+                                          air: selectedAir?.value, airFetchedAt: selectedAir?.fetchedAt)
     }
 
     @MainActor private func refreshBoth() async {

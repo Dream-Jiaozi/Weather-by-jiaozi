@@ -5,6 +5,9 @@ enum HybridTests {
     static func main() async throws {
         let config = QWeatherConfig(host: " HTTPS://abc123.qweatherapi.com/ ", key: "fixture-secret")!
         assert(config.host == "abc123.qweatherapi.com")
+        assert(QWeatherConfig(host: "h2a9cf3mhs.xy.qweatherapi.com", key: "fixture-secret")?.host == "h2a9cf3mhs.xy.qweatherapi.com")
+        assert(QWeatherConfig(host: "qweatherapi.com", key: "fixture-secret") == nil)
+        assert(QWeatherConfig(host: "x.-zone.qweatherapi.com", key: "fixture-secret") == nil)
         for host in ["http://abc123.qweatherapi.com", "abc123.qweatherapi.com.evil.example",
                      "foo.evil.example", "foo@abc123.qweatherapi.com", "abc123.qweatherapi.com:443",
                      "abc123.qweatherapi.com/key", "https://abc123.qweatherapi.com?key=bad",
