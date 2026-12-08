@@ -24,6 +24,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (!(Test-Path out/Qingyu.exe) -or !(Test-Path out/Microsoft.UI.Xaml.dll)) { throw 'Incomplete portable build' }
+          if (!(Test-Path out/Qingyu.pri)) {
+            $pri = Get-ChildItem windows/bin -Recurse -Filter Qingyu.pri | Select-Object -First 1
+            if (!$pri) { throw 'The WinUI app resource index is missing' }
+            Copy-Item $pri.FullName out/Qingyu.pri
+          }
           $env:QINGYU_SMOKE_FILE = Join-Path $env:RUNNER_TEMP 'qingyu-winui-smoke.txt'
           $p = Start-Process -FilePath (Resolve-Path out/Qingyu.exe) -WorkingDirectory (Resolve-Path out) -PassThru
           $deadline = [DateTime]::UtcNow.AddSeconds(25)
@@ -31,7 +36,9 @@ jobs:
           if (!(Test-Path $env:QINGYU_SMOKE_FILE)) {
             if ($p.HasExited) { Write-Warning ('WinUI dashboard could not initialize in this runner. Process exit code: '+$p.ExitCode) }
             else { Write-Warning 'WinUI dashboard was not visible to the runner within 25 seconds.' }
-            'Windows dashboard startup was not verified.' | Set-Content smoke.txt
+            Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=(Get-Date).AddMinutes(-2)} -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'Qingyu.exe|Qingyu.dll' } | Select-Object -First 4 | Format-List Message
+            throw 'Windows dashboard startup did not pass verification' 
           } else {
             Get-Content $env:QINGYU_SMOKE_FILE | Set-Content smoke.txt
           }
