@@ -1,5 +1,6 @@
 import AppIntents
 import CryptoKit
+import CoreLocation
 import Foundation
 import SwiftUI
 import WidgetKit
@@ -54,8 +55,42 @@ struct WidgetRegionQuery: EntityStringQuery {
         WeatherAPI.cities.prefix(10).compactMap { WidgetRegion($0) }
     }
     func entities(matching string: String) async throws -> [WidgetRegion] {
-        let found = try await WeatherAPI.search(string, key: "")
-        return found.compactMap { WidgetRegion($0) }
+        let term = String(string.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        if term.isEmpty { return try await suggestedEntities() }
+        if let point = coordinate(from: term), let entity = WidgetRegion(point) { return [entity] }
+        // The Open-Meteo geocoder sometimes omits administrative districts;
+        // keep this GeoNames district searchable in Chinese or pinyin.
+        let normalized = term.replacingOccurrences(of: "咸阳市", with: "")
+            .replacingOccurrences(of: "咸阳", with: "")
+        if ["渭城区", "渭城", "weichengqu"].contains(normalized.lowercased()),
+           let entity = WidgetRegion(City(name: "渭城区", region: "陕西 · 咸阳", lat: 34.31972, lon: 108.71222)) {
+            return [entity]
+        }
+        let found = (try? await WeatherAPI.search(term, key: "")) ?? []
+        try Task.checkCancellation()
+        if !found.isEmpty { return found.compactMap { WidgetRegion($0) } }
+        guard term.count >= 2 else { return [] }
+        let geocoder = CLGeocoder()
+        let places = (try? await geocoder.geocodeAddressString(term, in: nil, preferredLocale: Locale(identifier: "zh_CN"))) ?? []
+        try Task.checkCancellation()
+        return places.filter { $0.isoCountryCode == "CN" }.prefix(12).compactMap { place in
+            guard let coordinates = place.location?.coordinate else { return nil }
+            let name = place.subLocality ?? place.locality ?? place.name ?? term
+            let details = [place.administrativeArea, place.locality].compactMap { $0 }.filter { $0 != name }
+            return WidgetRegion(City(name: name, region: details.joined(separator: " · "),
+                lat: coordinates.latitude, lon: coordinates.longitude))
+        }
+    }
+
+    private func coordinate(from text: String) -> City? {
+        let comma = text.replacingOccurrences(of: "，", with: ",")
+        let fields = comma.split(separator: ",", omittingEmptySubsequences: false)
+        guard fields.count == 2, let lon = Double(fields[1].trimmingCharacters(in: .whitespaces)),
+              lon.isFinite, abs(lon) <= 180 else { return nil }
+        let left = fields[0].split(whereSeparator: \.isWhitespace)
+        guard let last = left.last, let lat = Double(last), lat.isFinite, abs(lat) <= 90 else { return nil }
+        let label = left.dropLast().joined(separator: " ")
+        return City(name: label.isEmpty ? "自定义地区" : label, region: "", lat: lat, lon: lon)
     }
 }
 
