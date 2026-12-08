@@ -25,6 +25,9 @@ struct DailyMetricReport: Sendable {
     var sunrise: MetricReading<String>?
     var sunset: MetricReading<String>?
     var moon: String?
+    var moonAge: Double?
+    var moonRise: String?
+    var moonSet: String?
 
     func fillingGaps(from other: DailyMetricReport) -> Self {
         var out = self
@@ -160,6 +163,9 @@ enum MetricsDecoder {
             day.sunrise = displayClock(sunlight?["Rise"]).map { .init($0) }
             day.sunset = displayClock(sunlight?["Set"]).map { .init($0) }
             day.moon = (moon?["Phase"] as? String).flatMap { knownMoon[$0] }
+            day.moonAge = valid(moon?["Age"], 0...30)
+            day.moonRise = displayClock(moon?["Rise"])
+            day.moonSet = displayClock(moon?["Set"])
             return day
         }
         return x
@@ -238,5 +244,43 @@ enum MetricsDecoder {
             return valid(field["Value"], range)
         }
         return nil
+    }
+}
+
+enum DashboardCalendar {
+    static let china = TimeZone(identifier: "Asia/Shanghai") ?? TimeZone(secondsFromGMT: 28_800)!
+
+    private static func formatter(_ format: String, zone: TimeZone) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = zone
+        f.dateFormat = format
+        f.isLenient = false
+        return f
+    }
+
+    static func dayKey(_ date: Date, zone: TimeZone = china) -> String {
+        formatter("yyyy-MM-dd", zone: zone).string(from: date)
+    }
+
+    static func weekday(_ iso: String, now: Date = .now) -> String {
+        let f = formatter("yyyy-MM-dd", zone: china)
+        if iso == f.string(from: now) { return "今天" }
+        guard let date = f.date(from: iso), f.string(from: date) == iso else { return iso }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = china
+        return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][calendar.component(.weekday, from: date) - 1]
+    }
+
+    static func clock(_ date: Date, zone: TimeZone) -> String {
+        formatter("HH:mm", zone: zone).string(from: date)
+    }
+
+    static func solarTime(day: String, clock: String, zone: TimeZone) -> Date? {
+        let f = formatter("yyyy-MM-dd HH:mm", zone: zone)
+        let input = day + " " + clock
+        guard let date = f.date(from: input), f.string(from: date) == input else { return nil }
+        return date
     }
 }

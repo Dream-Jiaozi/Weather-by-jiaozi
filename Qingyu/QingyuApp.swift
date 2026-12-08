@@ -111,6 +111,7 @@ private struct WelcomeScreen: View {
 private struct WeatherHome: View {
     @Binding var pendingURL: URL?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
     @State private var savedCity = SavedCity.load()
@@ -131,6 +132,8 @@ private struct WeatherHome: View {
     @State private var hourlyTarget: HourlyTarget?
     @State private var metricSelection = MetricGroup.temperature
     @State private var detailRefreshing = false
+    @State private var compactHero = false
+    @State private var hourlyPreview: HourlyWeatherReport?
     @State private var widgetRecipient: String?
     @State private var showWidgetGrant = false
     @State private var showWidgetCopyResult = false
@@ -156,17 +159,22 @@ private struct WeatherHome: View {
     private struct HourlyTarget {
         let city: City
         let key: String
+        let preview: HourlyWeatherReport?
     }
 
     enum Panel: String, Identifiable {
-        case cities, sources, alerts, hourly, metrics
+        case cities, sources, alerts, hourly, metrics, warnings
         var id: String { rawValue }
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: DashboardOffsetKey.self, value: geometry.frame(in: .named("weather-home-scroll")).minY)
+                    }.frame(height: 0).accessibilityHidden(true)
+                    if let forecast { hero(forecast) }
                     if usesLocation && !showingLocation {
                         Label(positioning.status, systemImage: "location")
                             .font(.footnote).padding(12).weatherPanel(radius: 16)
@@ -185,22 +193,10 @@ private struct WeatherHome: View {
                     }
 
                     if let forecast {
-                        hero(forecast)
-                        if let alerts, !alerts.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Label("当前气象预警", systemImage: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.yellow).font(.headline)
-                                ForEach(alerts) { alert in
-                                    DisclosureGroup {
-                                        Text(alert.detail.isEmpty ? alert.source : alert.detail)
-                                            .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-                                    } label: { Text(alert.title).font(.subheadline.weight(.semibold)) }
-                                }
-                            }.padding(15).weatherPanel(radius: 23, snowLanding: true)
-                        }
-                        hourlyButton
-                        if !forecast.days.isEmpty { week(forecast.days) }
-                        metrics(forecast)
+                        WeatherDashboard(report: forecast, alerts: alerts ?? [], hourly: hourlyPreview,
+                                         forecastLoading: detailRefreshing, weatherCN: !key.isEmpty,
+                                         openAlerts: { sheet = .warnings }, openHourly: showHourly,
+                                         openMetrics: { group in metricSelection = group; sheet = .metrics })
                     } else if loading {
                         VStack(spacing: 12) {
                             Text(city.name).font(.largeTitle)
@@ -218,11 +214,21 @@ private struct WeatherHome: View {
 
                     }
                     .padding(.horizontal, 4)
+                    if let updated = forecast?.current.updated, !updated.isEmpty {
+                        Text("实况更新于 \(updated)").font(.caption2).foregroundStyle(.white.opacity(0.72)).padding(.horizontal, 4)
+                    }
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 18).padding(.vertical, 14)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
+            }
+            .coordinateSpace(name: "weather-home-scroll")
+            .onPreferenceChange(DashboardOffsetKey.self) { top in
+                let next = top < (compactHero ? -151 : -176)
+                if next != compactHero {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { compactHero = next }
+                }
             }
             .scrollBounceBehavior(.always)
             .refreshable { await reload() }
@@ -247,23 +253,24 @@ private struct WeatherHome: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .toolbarBackground(compactHero && forecast != nil ? .visible : .hidden, for: .navigationBar)
             .preferredColorScheme(.dark)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { sheet = .cities } label: { Label("搜索",systemImage:"magnifyingglass") }
-                        .accessibilityLabel("搜索城市")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button { Task { await reload() } } label: { Label("刷新天气", systemImage: "arrow.clockwise") }
-                            .disabled(loading)
-                        Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
-                        Button { sheet = .alerts } label: { Label("通知与预警", systemImage: "bell") }
-                    } label: { Label("更多", systemImage: "ellipsis.circle") }
-                    .accessibilityLabel("更多")
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 1) {
+                        Text(city.name).font(.headline).lineLimit(1)
+                        if let current = forecast?.current {
+                            Text("\(current.temp)° | \(current.text)").font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .opacity(compactHero && forecast != nil ? 1 : 0)
+                    .accessibilityHidden(!compactHero || forecast == nil)
+                    .accessibilityElement(children: .combine)
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { dashboardDock }
             .alert("华风爱科小组件授权", isPresented: $showWidgetGrant) {
                 if WeatherKey.read().isEmpty {
                     Button("填写 Key") { sheet = .sources }
@@ -301,7 +308,11 @@ private struct WeatherHome: View {
                         revision += 1
                     }
                 case .hourly:
-                    if let hourlyTarget { HourlyDetail(city: hourlyTarget.city, key: hourlyTarget.key) }
+                    if let hourlyTarget {
+                        HourlyDetail(city: hourlyTarget.city, key: hourlyTarget.key, initial: hourlyTarget.preview)
+                    }
+                case .warnings:
+                    DashboardWarnings(alerts: alerts ?? [])
                 case .metrics:
                     WeatherMetricDetails(selection: $metricSelection, city: city.name, report: forecast,
                                          fromCN: !key.isEmpty, loading: detailRefreshing)
@@ -346,31 +357,68 @@ private struct WeatherHome: View {
         }
     }
 
+    private func showHourly() {
+        hourlyTarget = HourlyTarget(city: city, key: key, preview: hourlyPreview)
+        sheet = .hourly
+    }
+
     private var hourlyButton: some View {
-        Button {
-            var destination = city
-            if reportCity == city && reportKey == key {
-                destination.locationKey = forecast?.locationKey ?? city.locationKey
+        Button(action: showHourly) {
+            Label("逐小时天气", systemImage: "clock")
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16).weatherPanel(radius: 23)
+        }.buttonStyle(.plain)
+    }
+
+    private var dashboardDock: some View {
+        HStack(spacing: 10) {
+            Menu {
+                Button {
+                    usesLocation = true
+                    positioning.refresh(ask: true, force: true)
+                } label: { Label("使用当前位置", systemImage: "location.fill") }
+                Button { Task { await reload() } } label: { Label("刷新天气", systemImage: "arrow.clockwise") }
+                    .disabled(loading)
+                Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
+                Button { sheet = .alerts } label: { Label("通知与预警", systemImage: "bell") }
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.system(size: 23)).frame(width: 48, height: 44)
             }
-            hourlyTarget = HourlyTarget(city: destination, key: key)
-            sheet = .hourly
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "chart.xyaxis.line")
-                    .font(.title3.weight(.medium)).frame(width: 30)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("逐小时天气").font(.headline)
-                    Text("查看未来 24 小时气温与降水概率")
-                        .font(.footnote).foregroundStyle(.white.opacity(0.79))
+            .accessibilityLabel("更多")
+            Spacer()
+            HStack(spacing: 2) {
+                Button {
+                    usesLocation = true
+                    positioning.refresh(ask: true, force: true)
+                } label: {
+                    Image(systemName: "location.fill").font(.system(size: 11, weight: .semibold))
+                        .opacity(usesLocation ? 1 : 0.44).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+                .accessibilityLabel("当前位置")
+                .accessibilityAddTraits(usesLocation ? .isSelected : [])
+                Button { usesLocation = false } label: {
+                    Circle().fill(.white.opacity(usesLocation ? 0.44 : 1)).frame(width: 8, height: 8)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("常用城市，\(savedCity.name)")
+                .accessibilityAddTraits(usesLocation ? [] : .isSelected)
+            }.buttonStyle(.plain)
+            Spacer()
+            Button { sheet = .cities } label: {
+                Image(systemName: "list.bullet").font(.system(size: 22)).frame(width: 48, height: 44)
+                    .contentShape(Rectangle())
             }
-            .foregroundStyle(.white)
-            .padding(16).weatherPanel(radius: 24, snowLanding: true)
+            .buttonStyle(.plain)
+            .accessibilityLabel("城市列表与搜索")
         }
-        .buttonStyle(.plain)
-        .accessibilityHint("打开可滑动查看的逐小时预报")
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Rectangle().fill(.white.opacity(0.13)).frame(height: 1).allowsHitTesting(false)
+        }
     }
 
     private var backdrop: some View {
@@ -425,6 +473,7 @@ private struct WeatherHome: View {
         case alerts([WeatherAlert]?)
         case air(AirQualityCN?)
         case supplement(WeatherMetrics?)
+        case hours(HourlyWeatherReport?)
     }
 
     @MainActor private func reload() async {
@@ -444,6 +493,7 @@ private struct WeatherHome: View {
             forecast = nil
             alerts = nil
             alertQuery = nil
+            hourlyPreview = nil
         }
         loading = true
         detailRefreshing = false
@@ -460,37 +510,48 @@ private struct WeatherHome: View {
                 }
             }
             do {
-                let report = try await WeatherAPI.load(selected, key: selectedKey)
+                let report = try await WeatherAPI.load(selected, key: selectedKey, extended: true)
                 try Task.checkCancellation()
                 guard flightToken == token, LoadID(city, key, revision) == target else { return }
                 forecast = report
                 reportCity = selected
                 reportKey = selectedKey
                 alertQuery = report.locationKey
-                if let id = report.locationKey {
-                    detailRefreshing = true
-                    await withTaskGroup(of: MetricsRefreshPart.self) { group in
+                detailRefreshing = true
+                var selectedForHourly = selected
+                selectedForHourly.locationKey = report.locationKey
+                let hourlyCity = selectedForHourly
+                await withTaskGroup(of: MetricsRefreshPart.self) { group in
+                    group.addTask {
+                        if let primary = try? await WeatherAPI.loadHourly(hourlyCity, key: selectedKey) { return .hours(primary) }
+                        guard !selectedKey.isEmpty, !Task.isCancelled else { return .hours(nil) }
+                        return .hours(try? await WeatherAPI.loadHourly(hourlyCity, key: ""))
+                    }
+                    if let id = report.locationKey {
                         group.addTask { .alerts(try? await WeatherAPI.loadAlerts(id, key: selectedKey)) }
                         group.addTask { .air(try? await WeatherAPI.loadAirQualityCN(id, key: selectedKey)) }
                         if report.metrics.needsSupplement {
-                            group.addTask { .supplement(try? await WeatherAPI.loadOpenMetrics(selected)) }
+                            let days = report.days.count
+                            group.addTask { .supplement(try? await WeatherAPI.loadOpenMetrics(selected, days: days)) }
                         }
-                        for await part in group {
-                            guard !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target else {
-                                group.cancelAll()
-                                return
+                    }
+                    for await part in group {
+                        guard !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target else {
+                            group.cancelAll()
+                            return
+                        }
+                        switch part {
+                        case .alerts(let fresh):
+                            alerts = fresh
+                            await LocalWeatherAlerts.deliver((fresh ?? []).map(\.localCandidate), cityName: selected.name)
+                        case .air(let fresh):
+                            forecast?.metrics.air = fresh
+                        case .supplement(let extra):
+                            if let extra, let metrics = forecast?.metrics {
+                                forecast?.metrics = metrics.fillingGaps(from: extra)
                             }
-                            switch part {
-                            case .alerts(let fresh):
-                                alerts = fresh
-                                await LocalWeatherAlerts.deliver((fresh ?? []).map(\.localCandidate), cityName: selected.name)
-                            case .air(let fresh):
-                                forecast?.metrics.air = fresh
-                            case .supplement(let extra):
-                                if let extra, let metrics = forecast?.metrics {
-                                    forecast?.metrics = metrics.fillingGaps(from: extra)
-                                }
-                            }
+                        case .hours(let hours):
+                            if let hours { hourlyPreview = hours }
                         }
                     }
                 }
@@ -510,7 +571,8 @@ private struct WeatherHome: View {
                 Label("当前位置", systemImage: "location.fill")
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
             }
-            Text(city.name).font(.system(size: 35, weight: .medium)).accessibilityAddTraits(.isHeader)
+            Text(city.name).font(.system(.largeTitle, design: .default).weight(.medium))
+                .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
             if !city.region.isEmpty && city.region != city.name {
                 Text(city.region).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.76))
             }
@@ -521,96 +583,15 @@ private struct WeatherHome: View {
                 Image(systemName: symbol(now.icon)).symbolRenderingMode(.multicolor).accessibilityHidden(true)
             }
             .font(.title3.weight(.semibold))
-            if let first = report.days.first {
+            if let first = report.days.first(where: { $0.date == DashboardCalendar.dayKey(.now) }) {
                 Text("最高 \(first.high)°   最低 \(first.low)°")
                     .font(.headline).foregroundStyle(.white.opacity(0.92)).monospacedDigit().padding(.top, 4)
             }
-            if !now.updated.isEmpty {
-                Text("更新于 \(now.updated)").font(.caption).foregroundStyle(.white.opacity(0.75)).padding(.top, 12)
-            }
         }
-        .frame(maxWidth: .infinity).padding(.top, 22).padding(.bottom, 24)
+        .frame(maxWidth: .infinity, minHeight: 278).padding(.top, 36).padding(.bottom, 36)
         .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 5)
     }
 
-    private func metrics(_ report: Forecast) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 9), GridItem(.flexible(), spacing: 9)], spacing: 9) {
-            ForEach(MetricGroup.allCases) { group in
-                Button {
-                    metricSelection = group
-                    sheet = .metrics
-                } label: {
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack(spacing: 6) {
-                            Image(systemName: group.icon)
-                            Text(group.rawValue)
-                            Spacer(minLength: 2)
-                            Image(systemName: "chevron.right").font(.caption2)
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.76))
-                        Text(group.summary(report, fromCN: !key.isEmpty))
-                            .font(.system(.callout, design: .rounded).weight(.semibold))
-                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(13).weatherPanel(radius: 19, snowLanding: true)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-
-    private func week(_ days: [WeatherDay]) -> some View {
-        let floor = days.map(\.low).min() ?? 0
-        let ceiling = max(floor + 1, days.map(\.high).max() ?? 1)
-        return VStack(alignment: .leading, spacing: 0) {
-            Label("未来 \(days.count) 天预报", systemImage: "calendar")
-                .font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.76))
-                .padding(.bottom, 9).accessibilityAddTraits(.isHeader)
-            ForEach(days) { day in
-                let isFirst = day.id == days.first?.id
-                Rectangle().fill(.white.opacity(0.17)).frame(height: 1).accessibilityHidden(true)
-                HStack(spacing: 8) {
-                    Text(isFirst ? "今天" : shortDate(day.date))
-                        .font(.subheadline.weight(.semibold)).frame(width: 45, alignment: .leading)
-                    VStack(spacing: 2) {
-                        Image(systemName: symbol(day.icon)).symbolRenderingMode(.multicolor).font(.body.weight(.medium))
-                        if let chance = day.rain, chance > 0 {
-                            Text("\(chance)%").font(.caption2.weight(.semibold)).foregroundStyle(Color(red:0.51,green:0.88,blue:0.99))
-                        }
-                    }
-                    .frame(width: 36)
-                    .accessibilityLabel(day.text + (day.rain.map { "，降水概率 \($0)%" } ?? ""))
-                    Text("\(day.low)°").foregroundStyle(.white.opacity(0.75)).frame(width: 31, alignment: .trailing)
-                    temperatureTrack(day, baseline: floor, top: ceiling)
-                    Text("\(day.high)°").fontWeight(.semibold).frame(width: 31, alignment: .trailing)
-                }
-                .font(.subheadline).monospacedDigit().padding(.vertical, 9)
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .padding(15).weatherPanel(radius: 24, snowLanding: true)
-    }
-
-    private func temperatureTrack(_ day: WeatherDay, baseline: Int, top: Int) -> some View {
-        GeometryReader { geo in
-            let span = CGFloat(max(top - baseline, 1))
-            let start = min(max(CGFloat(day.low - baseline) / span, 0), 1) * geo.size.width
-            let end = min(max(CGFloat(day.high - baseline) / span, 0), 1) * geo.size.width
-            let line = min(geo.size.width, max(5, end - start))
-            ZStack(alignment: .leading) {
-                Capsule().fill(.black.opacity(0.30))
-                Capsule().fill(LinearGradient(colors: day.high <= 0 ? [.cyan, .blue] : [.cyan, .mint, .yellow],
-                                             startPoint: .leading, endPoint: .trailing))
-                    .frame(width: line).offset(x: min(start, max(0, geo.size.width - line)))
-            }
-        }
-        .frame(minWidth: 12, maxWidth: .infinity).frame(height: 5)
-        .accessibilityHidden(true)
-    }
 
 }
 
@@ -755,7 +736,7 @@ private enum SavedCity {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder func weatherPanel(radius: CGFloat, snowLanding: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let panel = background(.black.opacity(0.26), in: shape)
@@ -780,13 +761,7 @@ private func message(_ error: Error) -> String {
     return "暂时连不上天气服务，请检查网络或数据源设置。"
 }
 
-private func shortDate(_ value: String) -> String {
-    let part = value.split(separator: "-")
-    guard part.count == 3, let month = Int(part[1]), let day = Int(part[2]) else { return value }
-    return "\(month)/\(day)"
-}
-
-private func symbol(_ icon: String) -> String {
+func symbol(_ icon: String) -> String {
     switch icon {
     case "sun": return "sun.max.fill"
     case "night": return "moon.stars.fill"
@@ -1211,6 +1186,12 @@ private struct HourlyDetail: View {
     @State private var measure: Measure = .temperature
     @State private var showList = false
 
+    init(city: City, key: String, initial: HourlyWeatherReport? = nil) {
+        self.city = city
+        self.key = key
+        _report = State(initialValue: initial)
+    }
+
     private enum Measure: String, CaseIterable, Identifiable {
         case temperature = "气温"
         case feels = "体感温度"
@@ -1253,9 +1234,17 @@ private struct HourlyDetail: View {
         }
         .preferredColorScheme(.dark)
         .task(id: revision) {
+            if report != nil && revision == 0 { return }
             problem = nil
             do {
-                let result = try await WeatherAPI.loadHourly(city, key: key)
+                let result: HourlyWeatherReport
+                do {
+                    result = try await WeatherAPI.loadHourly(city, key: key)
+                } catch {
+                    try Task.checkCancellation()
+                    if key.isEmpty { throw error }
+                    result = try await WeatherAPI.loadHourly(city, key: "")
+                }
                 try Task.checkCancellation()
                 report = result
             } catch {

@@ -196,12 +196,12 @@ enum WeatherAPI {
             return nearby
         }
     }
-    static func load(_ city: City, key: String) async throws -> Forecast {
+    static func load(_ city: City, key: String, extended: Bool = false) async throws -> Forecast {
         let k = try validated(key)
         guard abs(city.lat)<=90, abs(city.lon)<=180 else { throw WeatherFailure("城市坐标无效，请重新选择。") }
-        if !k.isEmpty { return try await loadChina(city, k) }
+        if !k.isEmpty { return try await loadChina(city, k, extended: extended) }
         let value = try await fetch("api.open-meteo.com", "/v1/forecast", [
-            "latitude":String(city.lat),"longitude":String(city.lon),"timezone":"Asia/Shanghai","forecast_days":"7",
+            "latitude":String(city.lat),"longitude":String(city.lon),"timezone":"Asia/Shanghai","forecast_days":extended ? "10" : "7",
             "current":MetricsDecoder.openCurrent, "daily":MetricsDecoder.openDaily
         ])
         guard let doc=value as? JSON, let n=doc.object("current"), let d=doc.object("daily"), let temp=n.number("temperature_2m") else {
@@ -255,7 +255,7 @@ enum WeatherAPI {
         guard keyIsSafe(id), !name.isEmpty, country.isEmpty || country == "CN" else { return nil }
         return City(name:name,region:v.object("AdministrativeArea")?.string("LocalizedName") ?? "",lat:lat,lon:lon,locationKey:id)
     }
-    private static func loadChina(_ city:City, _ key:String) async throws -> Forecast {
+    private static func loadChina(_ city:City, _ key:String, extended: Bool) async throws -> Forecast {
         var id=city.locationKey ?? ""
         if !keyIsSafe(id) {
             let coords=String(format:"%.3f,%.3f",locale:Locale(identifier:"en_US_POSIX"),city.lat,city.lon)
@@ -263,9 +263,22 @@ enum WeatherAPI {
             id=(value as? JSON).flatMap(decodeChinaCity)?.locationKey ?? ""
         }
         guard keyIsSafe(id) else { throw WeatherFailure("华风爱科无法识别该城市，请重新搜索。") }
-        let nowValue=try await china("/currentconditions/v1/\(id).json",key,["details":"true"])
-        let dailyValue=try await china("/forecasts/v1/daily/5day/\(id).json",key,["details":"true","metric":"true"])
-        guard let n=(nowValue as? [JSON])?.first, let d=dailyValue as? JSON else { throw WeatherFailure("华风爱科没有返回有效天气数据。") }
+        let locationID = id
+        async let nowValue = china("/currentconditions/v1/\(locationID).json", key, ["details":"true"])
+        let options = ["details":"true", "metric":"true"]
+        var daily: JSON?
+        if extended {
+            let preferred = try? await china("/forecasts/v1/daily/10day/\(locationID).json", key, options) as? JSON
+            try Task.checkCancellation()
+            if let preferred, !decodeChinaDays(preferred).isEmpty { daily = preferred }
+        }
+        if daily == nil {
+            daily = try await china("/forecasts/v1/daily/5day/\(locationID).json", key, options) as? JSON
+        }
+        let observations = try await nowValue
+        guard let n = (observations as? [JSON])?.first, let d = daily else {
+            throw WeatherFailure("华风爱科没有返回有效天气数据。")
+        }
         let src=n.localSource
         guard let temp=src?.number("Temperature") ?? n.metric("Temperature") else { throw WeatherFailure("华风爱科缺少温度数据。") }
         let isDay=(n["IsDayTime"] as? Bool) ?? true
@@ -273,14 +286,7 @@ enum WeatherAPI {
         let label=n.string("WeatherText")
         let current=WeatherNow(temp:temp,feels:n.metric("RealFeelTemperature"),humidity:n.number("RelativeHumidity"),wind:n.object("Wind")?.metric("Speed"),text:local?.0 ?? (label.isEmpty ? "未知" : label),icon:local?.1 ?? chinaIcon(n.number("WeatherIcon") ?? -1,day:isDay),updated:observationTime(n.string("LocalObservationDateTime")))
         let raw=d.objects("DailyForecasts")
-        let days=raw.compactMap { item -> WeatherDay? in
-            guard let t=item.object("Temperature"), let low=t.object("Minimum")?.number("Value"), let high=t.object("Maximum")?.number("Value") else { return nil }
-            let date=String(item.string("Date").prefix(10)); guard !date.isEmpty else { return nil }
-            let day=item.object("Day") ?? [:], night=item.object("Night")
-            let lc=localCondition(day.localSource,day:true), txt=day.string("IconPhrase")
-            let chance=[day.number("PrecipitationProbability"),night?.number("PrecipitationProbability")].compactMap { $0 }.max()
-            return WeatherDay(date:date,low:low,high:high,text:lc?.0 ?? (txt.isEmpty ? "未知" : txt),icon:lc?.1 ?? chinaIcon(day.number("Icon") ?? -1),rain:chance)
-        }
+        let days = decodeChinaDays(d)
         guard !days.isEmpty else { throw WeatherFailure("华风爱科没有返回有效的逐日预报。") }
         var names=["华风爱科 · 中国天气通"]
         var credits=[src?.string("PubName") ?? ""]
@@ -295,14 +301,26 @@ enum WeatherAPI {
         return Forecast(current:current,days:days,source:names.joined(separator:" · "),locationKey:id,
                         metrics:MetricsDecoder.weatherCN(current:n,daily:d))
     }
+    private static func decodeChinaDays(_ document: JSON) -> [WeatherDay] {
+        let raw = document.objects("DailyForecasts")
+        return raw.compactMap { item -> WeatherDay? in
+            guard let t=item.object("Temperature"), let low=t.object("Minimum")?.number("Value"), let high=t.object("Maximum")?.number("Value") else { return nil }
+            let date=String(item.string("Date").prefix(10)); guard !date.isEmpty else { return nil }
+            let day=item.object("Day") ?? [:], night=item.object("Night")
+            let lc=localCondition(day.localSource,day:true), txt=day.string("IconPhrase")
+            let chance=[day.number("PrecipitationProbability"),night?.number("PrecipitationProbability")].compactMap { $0 }.max()
+            return WeatherDay(date:date,low:low,high:high,text:lc?.0 ?? (txt.isEmpty ? "未知" : txt),icon:lc?.1 ?? chinaIcon(day.number("Icon") ?? -1),rain:chance)
+        }
+    }
+
     static func loadAirQualityCN(_ id: String, key: String) async throws -> AirQualityCN? {
         guard keyIsSafe(id), !key.isEmpty else { return nil }
         let raw = try await china("/airquality/v1/global/observations/\(id).json", key)
         return MetricsDecoder.aqCN(raw)
     }
-    static func loadOpenMetrics(_ city: City) async throws -> WeatherMetrics? {
+    static func loadOpenMetrics(_ city: City, days: Int = 5) async throws -> WeatherMetrics? {
         let doc = try await fetch("api.open-meteo.com", "/v1/forecast", [
-            "latitude":String(city.lat),"longitude":String(city.lon),"timezone":"Asia/Shanghai","forecast_days":"5",
+            "latitude":String(city.lat),"longitude":String(city.lon),"timezone":"Asia/Shanghai","forecast_days":String(min(max(days, 1), 10)),
             "current":MetricsDecoder.openCurrent, "daily":MetricsDecoder.openDaily
         ])
         guard let value = doc as? JSON, let n = value.object("current"), let d = value.object("daily") else { return nil }
@@ -491,7 +509,7 @@ enum WidgetCredentialLink {
 }
 
 /// A provider forecast point, not a past observation or a daily statistic.
-struct HourlyWeatherPoint: Identifiable {
+struct HourlyWeatherPoint: Identifiable, Sendable {
     let time: Date
     let temperature: Double
     let feelsLike: Double?
@@ -501,7 +519,7 @@ struct HourlyWeatherPoint: Identifiable {
     var id: Date { time }
 }
 
-struct HourlyWeatherReport {
+struct HourlyWeatherReport: Sendable {
     let points: [HourlyWeatherPoint]
     let timeZone: TimeZone
     let source: String

@@ -19,7 +19,7 @@ enum WeatherMetricsTests {
             ["Date": "2026-12-08T07:00:00+08:00",
              "Temperature": ["Minimum": ["Value": 1], "Maximum": ["Value": 5]],
              "Sun": ["Rise": "2026-12-08T07:38:00+08:00"],
-             "Moon": ["Phase": "WaningCrescent"],
+             "Moon": ["Phase": "WaningCrescent", "Age": 27, "Rise": "2026-12-08T05:54:00+08:00", "Set": "2026-12-08T16:58:00+08:00"],
              "Day": ["TotalLiquid": ["Value": 0.2, "Unit": "mm"], "PrecipitationProbability": 5],
              "Night": ["TotalLiquid": ["Value": 1.5, "Unit": "mm"], "PrecipitationProbability": 80]],
             ["Date": "2026-12-09T07:00:00+08:00",
@@ -35,6 +35,17 @@ enum WeatherMetricsTests {
         assert(china.day?.values[.precipitation]?.value == 1.7)
         assert(china.day?.values[.chance]?.value == 80)
         assert(china.day?.moon == "残月")
+        assert(china.day?.moonAge == 27 && china.day?.moonRise == "05:54" && china.day?.moonSet == "16:58")
+        assert(china.days.last?.moonAge == nil && china.days.last?.moonRise == nil, "No estimated lunar event times")
+        let shanghai = DashboardCalendar.china
+        let encoder = ISO8601DateFormatter()
+        let lateShanghai = encoder.date(from: "2026-12-08T16:01:00Z")!
+        assert(DashboardCalendar.weekday("2026-12-09", now: lateShanghai) == "今天")
+        assert(DashboardCalendar.weekday("2026-12-10", now: lateShanghai) == "周四")
+        assert(DashboardCalendar.weekday("2026-12-35", now: lateShanghai) == "2026-12-35")
+        assert(DashboardCalendar.solarTime(day: "2026-12-08", clock: "17:35", zone: shanghai)
+               == encoder.date(from: "2026-12-08T09:35:00Z"))
+        assert(DashboardCalendar.solarTime(day: "2026-12-08", clock: "25:75", zone: shanghai) == nil)
         assert(china.day?.sunrise?.value == "07:38")
         assert(china.days.last?.values[.precipitation] == nil, "Half a day is not a whole day")
         assert(china.needsSupplement)
