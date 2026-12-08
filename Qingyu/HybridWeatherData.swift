@@ -43,11 +43,20 @@ struct QWeatherConfig: Equatable, Sendable {
     }
 
     func request(lat: Double, lon: Double) -> URLRequest? {
+        request(lat: lat, lon: lon, warnings: false)
+    }
+
+    func warningRequest(lat: Double, lon: Double) -> URLRequest? {
+        request(lat: lat, lon: lon, warnings: true)
+    }
+
+    private func request(lat: Double, lon: Double, warnings: Bool) -> URLRequest? {
         guard let pair = Self.coordinates(lat: lat, lon: lon) else { return nil }
         var url = URLComponents()
-        url.scheme = "https"; url.host = host; url.path = "/airquality/v1/current/" + pair
-        // QWeather uses the explicit language code zh for Simplified Chinese.
-        url.queryItems = [URLQueryItem(name: "lang", value: "zh")]
+        url.scheme = "https"; url.host = host
+        url.path = (warnings ? "/weatheralert/v1/current/" : "/airquality/v1/current/") + pair
+        url.queryItems = (warnings ? [URLQueryItem(name: "localTime", value: "true")] : [])
+            + [URLQueryItem(name: "lang", value: "zh")]
         guard let endpoint = url.url else { return nil }
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -70,7 +79,7 @@ enum QWeatherAirError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .location: return "和风天气无法使用此地的坐标。"
-        case .denied: return "和风天气未授权，请检查 API Host、Key 和空气质量权限。"
+        case .denied: return "和风天气未授权，请检查 API Host、Key 和对应接口权限。"
         case .quota: return "和风天气请求额度已用完，请稍后再试。"
         case .badResponse: return "和风天气暂不可用，请稍后再试。"
         case .unavailableCN: return "和风天气没有返回该地区的中国 AQI。"
@@ -94,7 +103,20 @@ enum QWeatherAir {
     }()
 
     static func fetch(config: QWeatherConfig, lat: Double, lon: Double) async throws -> AirQualityCN {
-        guard let request = config.request(lat: lat, lon: lon) else { throw QWeatherAirError.location }
+        let bytes = try await payload(config.request(lat: lat, lon: lon))
+        do { return try decode(bytes) }
+        catch let e as QWeatherAirError { throw e }
+        catch { throw QWeatherAirError.badResponse }
+    }
+
+    static func fetchWarnings(config: QWeatherConfig, lat: Double, lon: Double) async throws -> QWeatherWarningBatch {
+        let bytes = try await payload(config.warningRequest(lat: lat, lon: lon))
+        do { return try QWeatherWarningBatch.decode(bytes) }
+        catch { throw QWeatherAirError.badResponse }
+    }
+
+    private static func payload(_ validRequest: URLRequest?) async throws -> Data {
+        guard let request = validRequest else { throw QWeatherAirError.location }
         do {
             let (bytes, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw QWeatherAirError.badResponse }
@@ -105,8 +127,7 @@ enum QWeatherAir {
             default: throw QWeatherAirError.badResponse
             }
             guard bytes.count < 500_000 else { throw QWeatherAirError.badResponse }
-            let packet = try JSONDecoder().decode(Packet.self, from: bytes)
-            return try parse(packet)
+            return bytes
         } catch let e as QWeatherAirError { throw e }
         catch { try Task.checkCancellation(); throw QWeatherAirError.badResponse }
     }
@@ -153,6 +174,79 @@ enum QWeatherAir {
         return AirQualityCN(index: Int(number.rounded()), updated: nil, pollutants: pollutants, observedAt: observedAt,
                             pollutantUnits: units, providerDisplay: index.aqiDisplay,
                             attributions: packet.metadata?.attributions ?? [])
+    }
+}
+
+struct QWeatherWarningBatch: Codable, Sendable {
+    let alerts: [WeatherAlert]
+    let attributions: [String]
+
+    private struct Packet: Decodable {
+        struct Metadata: Decodable {
+            let attributions: [String]?
+            let zeroResult: Bool?
+        }
+        struct Record: Decodable {
+            struct Message: Decodable { let code: String?; let supersedes: [String]? }
+            struct Color: Decodable { let code: String? }
+            let id: String?
+            let senderName: String?
+            let issuedTime: String?
+            let messageType: Message?
+            let urgency: String?
+            let color: Color?
+            let effectiveTime: String?
+            let expireTime: String?
+            let headline: String?
+            let description: String?
+            let instruction: String?
+
+            var kind: String { messageType?.code?.lowercased() ?? "" }
+            var cancels: Bool { ["cancel", "revoked", "revoke", "cancelled", "canceled"].contains(kind) }
+        }
+        let metadata: Metadata
+        let alerts: [Record]?
+    }
+
+    static func decode(_ bytes: Data, now: Date = .now) throws -> Self {
+        let packet = try JSONDecoder().decode(Packet.self, from: bytes)
+        let credits = packet.metadata.attributions ?? []
+        if packet.metadata.zeroResult == true { return Self(alerts: [], attributions: credits) }
+        guard let records = packet.alerts else { throw QWeatherAirError.badResponse }
+        let applicable = records.filter { record in
+            let start = parseDate(record.effectiveTime) ?? parseDate(record.issuedTime)
+            if let start { return start <= now }
+            return record.effectiveTime == nil && record.issuedTime == nil
+        }
+        let removed = Set(applicable.filter { $0.cancels || $0.kind == "update" }.flatMap { $0.messageType?.supersedes ?? [] })
+        var seen = Set<String>()
+        let active = applicable.compactMap { record -> WeatherAlert? in
+            guard !record.cancels, record.urgency?.lowercased() != "past",
+                  let title = record.headline, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let expires = parseDate(record.expireTime)
+            if let expires { guard expires > now else { return nil } }
+            else if record.expireTime != nil { return nil }
+            let source = record.senderName ?? ""
+            let issued = parseDate(record.issuedTime)
+            let id = record.id.flatMap { $0.isEmpty ? nil : $0 } ?? ([title, source, record.issuedTime ?? ""].joined(separator: "|"))
+            guard !removed.contains(id), seen.insert(id).inserted else { return nil }
+            return WeatherAlert(id: id, title: title, source: source, detail: record.description ?? "",
+                                severity: record.color?.code, expiresAt: expires, issuedAt: issued, instruction: record.instruction)
+        }
+        return Self(alerts: active, attributions: credits)
+    }
+
+    // QWeather sends both minute-precision and second-precision RFC 3339 timestamps.
+    private static func parseDate(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        if let date = formatter.date(from: value) { return date }
+        let normalized = value.replacingOccurrences(of: "(T[0-9]{2}:[0-9]{2})(Z|[+-][0-9]{2}:?[0-9]{2})$",
+                                                     with: "$1:00$2", options: .regularExpression)
+        formatter.formatOptions.remove(.withFractionalSeconds)
+        return formatter.date(from: normalized)
     }
 }
 

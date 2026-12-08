@@ -48,6 +48,33 @@ enum HybridTests {
         do { _ = try QWeatherAir.decode(Data(missingCN.utf8)); assertionFailure("wrong standard accepted") }
         catch QWeatherAirError.unavailableCN {}
 
+        let warningURL = config.warningRequest(lat: 34.3333, lon: 108.7099)!
+        assert(warningURL.url?.absoluteString == "https://abc123.qweatherapi.com/weatheralert/v1/current/34.33/108.71?localTime=true&lang=zh")
+        assert(warningURL.value(forHTTPHeaderField: "X-QW-Api-Key") == "fixture-secret")
+        let warningNow = ISO8601DateFormatter().date(from:"2026-12-08T04:30:00Z")!
+        let warnings = #"""
+        {"metadata":{"zeroResult":false,"attributions":["https://developer.qweather.com/attribution.html","以气象台发布为准"]},"alerts":[
+           {"id":"cancel","messageType":{"code":"cancel","supersedes":["old"]},"effectiveTime":"2026-12-08T12:00+08:00"},
+           {"id":"old","headline":"已取消","effectiveTime":"2026-12-08T03:00Z"},
+           {"id":"before-update","headline":"已替代","effectiveTime":"2026-12-08T03:00Z"},
+           {"id":"replacement","headline":"暴雪橙色预警","senderName":"某市气象台","description":"原文第一行。\n原文第二行。",
+            "instruction":"官方指引","issuedTime":"2026-12-08T11:30+08:00","expireTime":"2026-12-08T14:20+08:00",
+            "color":{"code":"orange"},"messageType":{"code":"update","supersedes":["before-update"]}},
+           {"id":"future","headline":"未生效","effectiveTime":"2026-12-08T16:00+08:00"},
+           {"id":"expired","headline":"过期","effectiveTime":"2026-12-08T03:00Z","expireTime":"2026-12-08T03:30Z"},
+           {"id":"past","headline":"已结束","urgency":"past"}
+        ]}
+        """#
+        let warningBatch = try QWeatherWarningBatch.decode(Data(warnings.utf8), now: warningNow)
+        assert(warningBatch.alerts.count == 1 && warningBatch.alerts[0].id == "replacement")
+        let alert = warningBatch.alerts[0]
+        assert(alert.source == "某市气象台" && alert.detail == "原文第一行。\n原文第二行。")
+        assert(alert.issuedAt != nil && alert.expiresAt != nil && alert.severity == "orange" && alert.instruction == "官方指引")
+        assert(warningBatch.attributions.count == 2)
+        let zeroResponse = try QWeatherWarningBatch.decode(Data(#"{"metadata":{"zeroResult":true,"attributions":["official"]}}"#.utf8))
+        assert(zeroResponse.alerts.isEmpty && zeroResponse.attributions == ["official"])
+        assert((try? QWeatherWarningBatch.decode(Data(#"{"metadata":{}}"#.utf8))) == nil)
+
         let suite = "QingyuHybridTest-" + UUID().uuidString
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let store = WeatherModuleCache<AirQualityCN>("aqi", suiteName: suite)
@@ -65,6 +92,13 @@ enum HybridTests {
         let alerts = WeatherModuleCache<AirQualityCN>("alerts", suiteName: suite)
         let isolated = await alerts.read("city-A+credential-a", now: now)
         assert(isolated == nil)
+        let warningCache = WeatherModuleCache<QWeatherWarningBatch>("qweather-warnings", suiteName: suite)
+        let warningSnapshot = await warningCache.write("city-A+credential-a", value: warningBatch, now: now)
+        assert(warningSnapshot.fresh(at: now.addingTimeInterval(299), ttl: 300))
+        assert(!warningSnapshot.fresh(at: now.addingTimeInterval(300), ttl: 300))
+        let warningRestore = await WeatherModuleCache<QWeatherWarningBatch>("qweather-warnings", suiteName: suite)
+            .read("city-A+credential-a", now: now)
+        assert(warningRestore?.value.alerts.first?.title == "暴雪橙色预警")
         UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
 
         let zone = DashboardCalendar.china

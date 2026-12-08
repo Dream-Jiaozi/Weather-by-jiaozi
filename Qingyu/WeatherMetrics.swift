@@ -72,6 +72,17 @@ struct WeatherMetrics: Codable, Sendable {
     }
 }
 
+struct WeatherAlert: Identifiable, Codable, Sendable {
+    var id: String
+    var title: String
+    var source: String
+    var detail: String
+    var severity: String? = nil
+    var expiresAt: Date? = nil
+    var issuedAt: Date? = nil
+    var instruction: String? = nil
+}
+
 struct AirQualityCN: Codable, Sendable {
     var index: Int
     var updated: String?

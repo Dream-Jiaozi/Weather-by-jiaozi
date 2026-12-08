@@ -4,9 +4,10 @@
 
 ## 天气数据
 
-- 默认 Open-Meteo，免 Key，七日预报。免费端点用于个人非商业用途；地点搜索数据来自 GeoNames。
+- 主 App 常规天气默认中国天气（华风爱科），可随时切换免 Key 的 Open-Meteo。Open-Meteo 免费端点用于个人非商业用途；地点搜索数据来自 GeoNames。
 - 「数据源 → 华风爱科」填写标准能力 OpenAPI Key，当天实况和五日预报。无需 Secret。只向 `https://openapi.weathercn.com` 发送 Key，并保存在 iOS 本机钥匙串。不要把 Key 写入源码、仓库、Actions 或聊天。
-- [华风爱科文档](https://platform.weathercn.com/doc/api/) · [Open-Meteo 文档](https://open-meteo.com/en/docs)
+- 和风天气负责 AQI CN 和气象预警。配置控制台 API Host 与 Key，按城市分别缓存 60 分钟与 5 分钟；预警保留发布机构、原文与归属。日出日落、月相由本机估算。
+- [和风天气预警文档](https://dev.qweather.com/en/docs/api/warning/weather-alert/) · [华风爱科文档](https://platform.weathercn.com/doc/api/) · [Open-Meteo 文档](https://open-meteo.com/en/docs)
 
 ## 有 Mac：运行或打包
 
@@ -34,4 +35,4 @@ bash tools/build-unsigned-ipa.sh
 4. 授权码由设备本机生成，只能由这个安装的小组件解开；iOS 配置存的是密文，App 的原始 Key 仍在私有钥匙串内。换证书或重装后如果授权码无法解开，重新从小组件授权即可。
 
 ## 通知与预警
-在首页「更多 → 通知与预警」可开启本地预警，并发送测试通知。测试默认延迟 5 秒，页面显示倒计时；不用 APNs 签名。华风爱科的橙色和红色预警仅在打开或刷新 App 取得数据后生成本地提醒，并做去重；App 关闭后不保证后台查询。已有远程 APNs 订阅仍是独立设置。
+在首页「更多 → 通知与预警」可开启本地预警，并发送测试通知。测试默认延迟 5 秒，页面显示倒计时；不用 APNs 签名。和风天气转发的橙色和红色预警仅在打开或刷新 App 取得数据后生成本地提醒，并做去重；App 关闭后不保证后台查询。既有自建远程 APNs 服务是旧版独立渠道，不会自动续订，可在设置中退订。

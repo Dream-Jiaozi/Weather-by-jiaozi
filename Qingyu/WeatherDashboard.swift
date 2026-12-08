@@ -24,28 +24,19 @@ struct WeatherDashboard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let first = alerts.first { warning(first) }
+            if let first = alerts.first { CompactWarningCard(title: first.title, count: alerts.count, action: openAlerts) }
             QWeatherAirCard(sample: air, note: airNote) { openMetrics(.air) }
             hourlyRail
             if !report.days.isEmpty { week }
+            else {
+                Label("逐日预报暂无数据", systemImage: "calendar")
+                    .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14).weatherPanel(radius: 23)
+            }
             wind
             moon
             tiles
         }
-    }
-
-    private func warning(_ first: WeatherAlert) -> some View {
-        Button(action: openAlerts) {
-            VStack(alignment: .leading, spacing: 6) {
-                cardHeading(alerts.count == 1 ? "气象预警" : "\(alerts.count) 条气象预警", icon: "exclamationmark.triangle.fill", link: true, accent: .yellow)
-                Text(first.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                if !first.source.isEmpty { Text(first.source).font(.caption).foregroundStyle(.white.opacity(0.76)) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16).weatherPanel(radius: 23, snowLanding: true)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private struct HourItem: Identifiable {
@@ -359,29 +350,72 @@ private struct DashboardCompass: View {
     }
 }
 
+struct CompactWarningCard: View {
+    let title: String
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.subheadline).foregroundStyle(.yellow).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(count == 1 ? "气象预警" : "\(count) 条气象预警")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.yellow.opacity(0.92))
+                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(.white.opacity(0.65)).accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .padding(.horizontal, 14).padding(.vertical, 5).weatherPanel(radius: 19, snowLanding: true)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("查看完整预警原文和来源")
+    }
+}
+
 struct DashboardWarnings: View {
     @Environment(\.dismiss) private var dismiss
     let alerts: [WeatherAlert]
     let fetchedAt: Date?
     let error: String?
+    let attributions: [String]
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Text("数据来源：华风爱科 · 中国天气通")
+                    Text("数据来源：和风天气转发；发布机构见下方原文。")
                     if let fetchedAt { Text("检查于 \(DashboardTime.label(fetchedAt))") }
                     if let error { Text(error).foregroundStyle(.secondary) }
-                    else if alerts.isEmpty { Text(fetchedAt == nil ? "暂无预警数据" : "没有生效中的气象预警") }
+                    else if alerts.isEmpty { Text(fetchedAt == nil ? "暂未获得预警数据" : "当前没有生效中的气象预警") }
+                    ForEach(Array(attributions.enumerated()), id: \.offset) { _, credit in
+                        if let url = URL(string: credit), url.scheme == "https", url.host != nil {
+                            Link(QWeatherAttribution.label(credit, url: url), destination: url)
+                        } else { Text(credit).font(.footnote).foregroundStyle(.secondary) }
+                    }
                 }
                 ForEach(alerts) { alert in
                     VStack(alignment: .leading, spacing: 8) {
                         Label(alert.title, systemImage: "exclamationmark.triangle.fill")
                             .font(.headline).foregroundStyle(.yellow)
-                        if !alert.detail.isEmpty {
-                            Text(alert.detail).font(.subheadline)
-                        } else if !alert.source.isEmpty {
+                        if !alert.source.isEmpty {
                             Text(alert.source).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if let issued = alert.issuedAt {
+                            Text("发布于 \(DashboardTime.label(issued))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let expiry = alert.expiresAt {
+                            Text("有效期至 \(DashboardTime.label(expiry))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !alert.detail.isEmpty { Text(alert.detail).font(.subheadline).textSelection(.enabled) }
+                        if let instruction = alert.instruction, !instruction.isEmpty {
+                            Text(instruction).font(.subheadline).textSelection(.enabled)
                         }
                     }.padding(.vertical, 8)
                 }

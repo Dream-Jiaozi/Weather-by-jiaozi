@@ -39,14 +39,6 @@ struct Forecast: Codable, Sendable {
     var metrics = WeatherMetrics()
 }
 
-struct WeatherAlert: Identifiable, Codable, Sendable {
-    var id: String
-    var title: String
-    var source: String
-    var detail: String
-    var severity: String? = nil
-    var expiresAt: Date? = nil
-}
 
 enum WeatherKey {
     private static func query(_ account: String) -> [String: Any] { [
@@ -85,6 +77,31 @@ private struct WeatherFailure: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
+}
+
+enum OpenMeteoFailure: LocalizedError {
+    case unsupportedFields, invalidPayload, rejected, quota, connection, dns, offline, tls, timedOut, connectionLost, unavailable(Int)
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedFields: return "Open-Meteo 不支持此地的预报参数。"
+        case .invalidPayload: return "Open-Meteo 没有返回有效预报。"
+        case .rejected: return "Open-Meteo 拒绝了请求，不是华风爱科 Key 的问题。"
+        case .quota: return "Open-Meteo 暂时限流，请稍后再试。"
+        case .connection: return "暂时连不上 Open-Meteo，请确认能访问后重试。"
+        case .dns: return "找不到 Open-Meteo 的服务器地址，可用浏览器测试网络。"
+        case .offline: return "系统没有为晴屿天气提供可用网络，请检查 Wi-Fi 或蜂窝数据权限。"
+        case .tls: return "与 Open-Meteo 的安全连接失败，请检查系统时间或网络。"
+        case .timedOut: return "Open-Meteo 请求超时，可用浏览器测试网络。"
+        case .connectionLost: return "连接 Open-Meteo 时网络中断，请稍后重试。"
+        case .unavailable(let code): return "Open-Meteo 暂不可用（HTTP \(code)）。"
+        }
+    }
+    var canUseReducedRequest: Bool {
+        switch self {
+        case .unsupportedFields, .invalidPayload, .timedOut, .connectionLost: return true
+        default: return false
+        }
+    }
 }
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -203,28 +220,89 @@ enum WeatherAPI {
             return nearby
         }
     }
+    typealias OpenForecastRequest = @Sendable ([String: String]) async throws -> Any
+
+    // Both the home loader and the hourly sheet must pass the actual chosen provider.
+    static func loadRegular(_ city: City, provider: RegularWeatherProvider, chinaKey: String,
+                            request: OpenForecastRequest? = nil) async throws -> Forecast {
+        guard abs(city.lat) <= 90, abs(city.lon) <= 180 else { throw WeatherFailure("城市坐标无效，请重新选择。") }
+        switch provider {
+        case .china:
+            let k = try validated(chinaKey)
+            guard !k.isEmpty else { throw WeatherFailure("请先配置华风爱科 OpenAPI Key。") }
+            return try await loadChina(city, k, extended: true)
+        case .openMeteo:
+            return try await loadOpenForecast(city, days: "10", request: request)
+        }
+    }
+
+    static func loadRegularHourly(_ city: City, provider: RegularWeatherProvider, chinaKey: String,
+                                  request: OpenForecastRequest? = nil) async throws -> HourlyWeatherReport {
+        guard abs(city.lat) <= 90, abs(city.lon) <= 180 else { throw WeatherFailure("城市坐标无效，请重新选择。") }
+        switch provider {
+        case .china:
+            let k = try validated(chinaKey)
+            guard !k.isEmpty else { throw WeatherFailure("请先配置华风爱科 OpenAPI Key。") }
+            return try await loadHourly(city, key: k)
+        case .openMeteo:
+            return try await loadOpenHourly(city, request: request)
+        }
+    }
+
     static func load(_ city: City, key: String, extended: Bool = false) async throws -> Forecast {
         let k = try validated(key)
         guard abs(city.lat)<=90, abs(city.lon)<=180 else { throw WeatherFailure("城市坐标无效，请重新选择。") }
         if !k.isEmpty { return try await loadChina(city, k, extended: extended) }
-        let value = try await fetch("api.open-meteo.com", "/v1/forecast", [
-            "latitude":String(city.lat),"longitude":String(city.lon),"timezone":"Asia/Shanghai","forecast_days":extended ? "10" : "7",
-            "current":MetricsDecoder.openCurrent, "daily":MetricsDecoder.openDaily
-        ])
-        guard let doc=value as? JSON, let n=doc.object("current"), let d=doc.object("daily"), let temp=n.number("temperature_2m") else {
-            throw WeatherFailure("天气服务没有返回有效实况。")
+        return try await loadOpenForecast(city, days: extended ? "10" : "7", request: nil)
+    }
+
+    private static func publicOpenForecast(_ query: [String: String]) async throws -> Any {
+        try await fetch("api.open-meteo.com", "/v1/forecast", query)
+    }
+
+    private static func loadOpenForecast(_ city: City, days: String, request: OpenForecastRequest?) async throws -> Forecast {
+        let fetchOpen = request ?? { query in try await publicOpenForecast(query) }
+        var query = ["latitude": String(city.lat), "longitude": String(city.lon), "timezone": "Asia/Shanghai",
+                     "forecast_days": days, "current": MetricsDecoder.openCurrent, "daily": MetricsDecoder.openDaily]
+        var partial: Forecast?
+        do {
+            let data = try await fetchOpen(query)
+            let forecast = try decodeOpenForecast(data)
+            if !forecast.days.isEmpty { return forecast }
+            partial = forecast
+        } catch let e as OpenMeteoFailure where e.canUseReducedRequest {
+            try Task.checkCancellation()
         }
-        let label = wmo(n.number("weather_code") ?? -1, night:n.number("is_day") == 0)
-        let current = WeatherNow(temp:temp,feels:n.number("apparent_temperature"),humidity:n.number("relative_humidity_2m"),wind:n.number("wind_speed_10m"),text:label.0,icon:label.1,updated:observationTime(n.string("time")))
-        let dates=d["time"] as? [String] ?? [], lows=d["temperature_2m_min"] as? [Any] ?? [], highs=d["temperature_2m_max"] as? [Any] ?? []
-        let codes=d["weather_code"] as? [Any] ?? [], rain=d["precipitation_probability_max"] as? [Any] ?? []
-        let days=dates.indices.compactMap { i -> WeatherDay? in
-            guard lows.indices.contains(i), highs.indices.contains(i), let low=weatherInt(lows[i]), let high=weatherInt(highs[i]) else { return nil }
-            let label=wmo(codes.indices.contains(i) ? weatherInt(codes[i]) ?? -1 : -1)
-            return WeatherDay(date:dates[i],low:low,high:high,text:label.0,icon:label.1,rain:rain.indices.contains(i) ? weatherInt(rain[i]) : nil)
+        query["current"] = "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m"
+        query["daily"] = "weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max"
+        do {
+            let compact = try decodeOpenForecast(try await fetchOpen(query))
+            return compact.days.isEmpty ? partial ?? compact : compact
+        } catch {
+            try Task.checkCancellation()
+            if let partial { return partial }
+            throw error
         }
-        guard !days.isEmpty else { throw WeatherFailure("天气服务未返回逐日预报。") }
-        return Forecast(current:current,days:days,source:"Open-Meteo",metrics:MetricsDecoder.openMeteo(current:n,daily:d))
+    }
+
+    private static func decodeOpenForecast(_ data: Any) throws -> Forecast {
+        guard let doc = data as? JSON, let n = doc.object("current"), let temp = n.number("temperature_2m") else {
+            throw OpenMeteoFailure.invalidPayload
+        }
+        let d = doc.object("daily") ?? [:]
+        let label = wmo(n.number("weather_code") ?? -1, night: n.number("is_day") == 0)
+        let current = WeatherNow(temp: temp, feels: n.number("apparent_temperature"), humidity: n.number("relative_humidity_2m"),
+                                 wind: n.number("wind_speed_10m"), text: label.0, icon: label.1, updated: observationTime(n.string("time")))
+        let dates = d["time"] as? [String] ?? []
+        let lows = d["temperature_2m_min"] as? [Any] ?? [], highs = d["temperature_2m_max"] as? [Any] ?? []
+        let codes = d["weather_code"] as? [Any] ?? [], rain = d["precipitation_probability_max"] as? [Any] ?? []
+        let days = dates.indices.compactMap { i -> WeatherDay? in
+            guard lows.indices.contains(i), highs.indices.contains(i), let low = weatherInt(lows[i]), let high = weatherInt(highs[i]), low <= high else { return nil }
+            let label = wmo(codes.indices.contains(i) ? weatherInt(codes[i]) ?? -1 : -1)
+            return WeatherDay(date: dates[i], low: low, high: high, text: label.0, icon: label.1,
+                              rain: rain.indices.contains(i) ? weatherInt(rain[i]) : nil)
+        }
+        return Forecast(current: current, days: days, source: "Open-Meteo", metrics: MetricsDecoder.openMeteo(current: n, daily: d))
     }
     private static func validated(_ key:String) throws -> String {
         let k=key.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -242,6 +320,17 @@ enum WeatherAPI {
         do {
             let (data,response)=try await session.data(for:req)
             guard let http=response as? HTTPURLResponse else { throw WeatherFailure("天气服务响应无效。") }
+            if host.hasSuffix(".open-meteo.com") {
+                switch http.statusCode {
+                case 200..<300:
+                    guard let json = try? JSONSerialization.jsonObject(with: data) else { throw OpenMeteoFailure.invalidPayload }
+                    return json
+                case 400, 422: throw OpenMeteoFailure.unsupportedFields
+                case 401, 403: throw OpenMeteoFailure.rejected
+                case 429: throw OpenMeteoFailure.quota
+                default: throw OpenMeteoFailure.unavailable(http.statusCode)
+                }
+            }
             switch http.statusCode {
             case 200..<300: return try JSONSerialization.jsonObject(with:data)
             case 401,403: throw WeatherFailure("天气服务未授权，请检查华风爱科密钥和接口权限。")
@@ -249,7 +338,22 @@ enum WeatherAPI {
             default: throw WeatherFailure("天气服务暂不可用（HTTP \(http.statusCode)）。")
             }
         } catch let e as WeatherFailure { throw e }
-        catch { try Task.checkCancellation(); throw WeatherFailure("天气服务连接或数据读取失败，请稍后重试。") }
+        catch let e as OpenMeteoFailure { throw e }
+        catch {
+            try Task.checkCancellation()
+            if host.hasSuffix(".open-meteo.com") {
+                switch (error as? URLError)?.code {
+                case .cannotFindHost, .dnsLookupFailed: throw OpenMeteoFailure.dns
+                case .notConnectedToInternet, .dataNotAllowed: throw OpenMeteoFailure.offline
+                case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                     .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid: throw OpenMeteoFailure.tls
+                case .timedOut: throw OpenMeteoFailure.timedOut
+                case .networkConnectionLost: throw OpenMeteoFailure.connectionLost
+                default: throw OpenMeteoFailure.connection
+                }
+            }
+            throw WeatherFailure("天气服务连接或数据读取失败，请稍后重试。")
+        }
     }
     private static func china(_ path:String, _ key:String, _ parameters:[String:String] = [:]) async throws -> Any {
         var q=parameters; q["apikey"]=key; q["language"]="zh-cn"
@@ -540,14 +644,7 @@ extension WeatherAPI {
     static func loadHourly(_ city: City, key: String) async throws -> HourlyWeatherReport {
         let serviceKey = try validated(key)
         guard abs(city.lat) <= 90, abs(city.lon) <= 180 else { throw WeatherFailure("城市坐标无效，请重新选择。") }
-        if serviceKey.isEmpty {
-            let data = try await fetch("api.open-meteo.com", "/v1/forecast", [
-                "latitude": String(city.lat), "longitude": String(city.lon), "timezone": "auto",
-                "timeformat": "unixtime", "forecast_hours": "25",
-                "hourly": "temperature_2m,apparent_temperature,precipitation_probability,weather_code,is_day"
-            ])
-            return try decodeOpenHourly(data)
-        }
+        if serviceKey.isEmpty { return try await loadOpenHourly(city, request: nil) }
         var id = city.locationKey ?? ""
         if !keyIsSafe(id) {
             let coords = String(format: "%.3f,%.3f", locale: Locale(identifier: "en_US_POSIX"), city.lat, city.lon)
@@ -559,10 +656,24 @@ extension WeatherAPI {
         return try decodeChinaHourly(data)
     }
 
+    private static func loadOpenHourly(_ city: City, request: OpenForecastRequest?) async throws -> HourlyWeatherReport {
+        let fetchOpen = request ?? { query in try await publicOpenForecast(query) }
+        var query = ["latitude": String(city.lat), "longitude": String(city.lon), "timezone": "auto",
+                     "timeformat": "unixtime", "forecast_hours": "25",
+                     "hourly": "temperature_2m,apparent_temperature,precipitation_probability,weather_code,is_day"]
+        do {
+            return try decodeOpenHourly(try await fetchOpen(query))
+        } catch let e as OpenMeteoFailure where e.canUseReducedRequest {
+            try Task.checkCancellation()
+            query["hourly"] = "temperature_2m,weather_code,is_day"
+            return try decodeOpenHourly(try await fetchOpen(query))
+        }
+    }
+
     // Keep decoders separately testable without live API keys.
     static func decodeOpenHourly(_ data: Any, now: Date = .now) throws -> HourlyWeatherReport {
         guard let document = data as? JSON, let hourly = document.object("hourly") else {
-            throw WeatherFailure("Open-Meteo 没有返回逐小时数据。")
+            throw OpenMeteoFailure.invalidPayload
         }
         func number(_ field: String, at index: Int) -> Double? {
             guard let values = hourly[field] as? [Any], values.indices.contains(index) else { return nil }
