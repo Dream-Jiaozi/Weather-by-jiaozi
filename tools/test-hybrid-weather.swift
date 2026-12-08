@@ -3,6 +3,19 @@ import Foundation
 @main
 enum HybridTests {
     static func main() async throws {
+        assert(WeatherPageDeck.axis(dx: -15, dy: 3, overHourly: false) == .horizontal)
+        assert(WeatherPageDeck.axis(dx: 20, dy: 24, overHourly: false) == .blocked)
+        assert(WeatherPageDeck.axis(dx: 100, dy: 0, overHourly: true) == .blocked)
+        assert(WeatherPageDeck.axis(dx: 20, dy: 18, overHourly: false) == nil)
+        assert(WeatherPageDeck.offset(dx: -78, width: 390, hasNeighbor: true) == -78)
+        assert(WeatherPageDeck.offset(dx: 100, width: 390, hasNeighbor: false) == 18)
+        assert(WeatherPageDeck.snapDestination(from: 1, count: 4, dx: -110, predicted: -150, width: 390) == 2)
+        assert(WeatherPageDeck.snapDestination(from: 2, count: 4, dx: 32, predicted: 230, width: 390) == 1)
+        assert(WeatherPageDeck.snapDestination(from: 2, count: 4, dx: 32, predicted: -230, width: 390) == nil)
+        assert(WeatherPageDeck.snapDestination(from: 1, count: 4, dx: -32, predicted: -40, width: 390) == nil)
+        assert(WeatherPageDeck.snapDestination(from: 0, count: 4, dx: 200, predicted: 300, width: 390) == nil)
+        assert(WeatherPageDeck.snapDestination(from: 3, count: 4, dx: -200, predicted: -300, width: 390) == nil)
+        print("PASS: interactive deck axis lock, hourly exclusion, rubber band, directional flick and cancelled/edge snaps")
         assert(WeatherPageDeck.destination(from: 0, count: 4, dx: -79, dy: 12, overHourly: false) == 1)
         assert(WeatherPageDeck.destination(from: 3, count: 4, dx: 96, dy: 4, overHourly: false) == 2)
         assert(WeatherPageDeck.destination(from: 0, count: 4, dx: 80, dy: 5, overHourly: false) == nil)

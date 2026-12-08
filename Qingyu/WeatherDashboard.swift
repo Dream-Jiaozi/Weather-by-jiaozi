@@ -112,7 +112,7 @@ struct WeatherDashboard: View {
             .background {
                 GeometryReader { geometry in
                     Color.clear.preference(key: HourlySwipeBoundsKey.self,
-                        value: geometry.frame(in: .named("weather-home-scroll")))
+                        value: geometry.frame(in: .named("weather-deck")))
                 }.accessibilityHidden(true)
             }
         }

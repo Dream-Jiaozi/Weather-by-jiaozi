@@ -278,6 +278,12 @@ private struct WeatherHome: View {
     @State private var showProvenance = false
     @State private var deckCities = SavedCity.deck()
     @State private var hourlySwipeGuard = WeatherHourlySwipeGuard()
+    @GestureState private var deckGestureLive = false
+    @State private var deckDragX: CGFloat = 0
+    @State private var deckDragMode: WeatherPageDeck.Axis?
+    @State private var deckPreview: Int?
+    @State private var deckSettling = false
+    @State private var deckCache: [String: ModuleSnapshot<Forecast>] = [:]
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
     @State private var savedCity = SavedCity.load()
@@ -392,7 +398,16 @@ private struct WeatherHome: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            GeometryReader { viewport in
+                ZStack {
+                    if let deckPreview {
+                        let direction: CGFloat = deckPreview > pageIndex ? 1 : -1
+                        deckNeighbor(deckPreview)
+                            .frame(width: viewport.size.width, height: viewport.size.height, alignment: .top)
+                            .offset(x: deckDragX + direction * viewport.size.width)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let forecast {
                         hero(forecast)
@@ -471,15 +486,6 @@ private struct WeatherHome: View {
             .id(usesLocation ? "current-location" : savedCity.id)
             .coordinateSpace(name: "weather-home-scroll")
             .onPreferenceChange(HourlySwipeBoundsKey.self) { hourlySwipeGuard.frame = $0 }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 24, coordinateSpace: .named("weather-home-scroll"))
-                    .onEnded { drag in
-                        let target = WeatherPageDeck.destination(from: pageIndex, count: deckCities.count + 1,
-                            dx: Double(drag.translation.width), dy: Double(drag.translation.height),
-                            overHourly: hourlySwipeGuard.frame.contains(drag.startLocation))
-                        if let target { selectPage(target) }
-                    }
-            )
             .onPreferenceChange(DashboardOffsetKey.self) { heroBottom in
                 let next = forecast != nil && heroBottom < (compactHero ? 62 : 48)
                 if next != compactHero {
@@ -497,7 +503,6 @@ private struct WeatherHome: View {
                     .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .background(backdrop.ignoresSafeArea())
             .overlayPreferenceValue(WeatherSurfaceBounds.self) { anchors in
                 if forecast?.current.icon == "snow" {
                     GeometryReader { proxy in
@@ -524,7 +529,29 @@ private struct WeatherHome: View {
                     .transition(reduceMotion ? .identity : .opacity)
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { dashboardDock }
+                    .offset(x: deckDragX)
+                    .allowsHitTesting(!deckSettling)
+                }
+                .frame(width: viewport.size.width, height: viewport.size.height)
+                .clipped()
+                .contentShape(Rectangle())
+                .coordinateSpace(name: "weather-deck")
+                .simultaneousGesture(deckGesture(width: viewport.size.width))
+            }
+            .onChange(of: deckGestureLive) { _, live in
+                if !live {
+                    // Give onEnded its normal opportunity before treating a touch-system reset as cancellation.
+                    Task { @MainActor in
+                        await Task.yield()
+                        if !deckGestureLive && !deckSettling && deckDragMode != nil {
+                            settleDeck(to: nil, width: 0)
+                        }
+                    }
+                }
+            }
+            .background(backdrop.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) { dashboardDock.allowsHitTesting(!deckSettling) }
+            .task(id: deckPreviewKeys) { await warmDeckPreviews() }
             .alert("华风爱科小组件授权", isPresented: $showWidgetGrant) {
                 if WeatherKey.read().isEmpty {
                     Button("填写 Key") { sheet = .sources }
@@ -660,6 +687,125 @@ private struct WeatherHome: View {
         }
     }
 
+
+    private func deckCity(_ index: Int) -> City? {
+        if index == 0 { return positioning.city }
+        return deckCities.indices.contains(index - 1) ? deckCities[index - 1] : nil
+    }
+
+    private func deckCacheKey(_ city: City) -> String {
+        HybridStores.cacheKey(provider.cacheFields(cityID: city.id, chinaKey: weatherKey))
+    }
+
+    private func freshDeckSnapshot(_ city: City) -> ModuleSnapshot<Forecast>? {
+        guard let sample = deckCache[deckCacheKey(city)],
+              sample.fresh(at: .now, ttl: 12 * 3600) else { return nil }
+        return sample
+    }
+
+    private var deckPreviewKeys: [String] {
+        [pageIndex - 1, pageIndex + 1].compactMap(deckCity).map(deckCacheKey)
+    }
+
+    @MainActor private func warmDeckPreviews() async {
+        for cacheKey in deckPreviewKeys {
+            guard !Task.isCancelled else { return }
+            if let sample = await HybridStores.weather.read(cacheKey, maxAge: 12 * 3600), !Task.isCancelled {
+                deckCache[cacheKey] = sample
+            }
+        }
+    }
+
+    @ViewBuilder private func deckNeighbor(_ index: Int) -> some View {
+        let target = deckCity(index)
+        let snapshot = target.flatMap { freshDeckSnapshot($0) }
+        ZStack(alignment: .top) {
+            if let snapshot {
+                weatherBackdrop(snapshot.value.current.icon)
+                if let target {
+                    VStack(spacing: 10) {
+                        hero(snapshot.value, showing: target, location: index == 0)
+                        if snapshot.value.source == RegularWeatherProvider.openMeteo.name {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 9) { openMeteoAttribution }
+                                VStack(alignment: .leading, spacing: 3) { openMeteoAttribution }
+                            }.font(.caption2).foregroundStyle(.white.opacity(0.85))
+                        }
+                        WeatherDashboard(report: snapshot.value, alerts: [], warningFetchedAt: nil,
+                                         warningStale: false, hourly: nil, forecastLoading: false,
+                                         air: nil, airNote: nil, openAlerts: {}, openHourly: {}, openMetrics: { _ in })
+                    }.padding(.horizontal, 18).padding(.top, 10)
+                     .frame(maxWidth: 680)
+                }
+            } else {
+                weatherBackdrop("cloud")
+                VStack(spacing: 8) {
+                    Text(target?.name ?? "当前位置").font(.largeTitle.weight(.medium))
+                    Text(index == 0 && target == nil ? "切换后获取本地天气" : "切换后读取天气")
+                        .font(.subheadline).foregroundStyle(.white.opacity(0.78))
+                }.padding(.horizontal, 18).padding(.top, 10)
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func deckGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 11, coordinateSpace: .named("weather-deck"))
+            .updating($deckGestureLive) { _, active, _ in active = true }
+            .onChanged { drag in
+                guard !deckSettling else { return }
+                let dx = Double(drag.translation.width), dy = Double(drag.translation.height)
+                if deckDragMode == nil {
+                    deckDragMode = WeatherPageDeck.axis(dx: dx, dy: dy,
+                        overHourly: hourlySwipeGuard.frame.contains(drag.startLocation))
+                }
+                guard deckDragMode == .horizontal, !reduceMotion else { return }
+                deckPreview = WeatherPageDeck.neighbor(from: pageIndex, count: deckCities.count + 1, dx: dx)
+                deckDragX = CGFloat(WeatherPageDeck.offset(dx: dx, width: Double(width), hasNeighbor: deckPreview != nil))
+            }
+            .onEnded { drag in
+                guard !deckSettling else { return }
+                let target = deckDragMode == .horizontal ? WeatherPageDeck.snapDestination(
+                    from: pageIndex, count: deckCities.count + 1, dx: Double(drag.translation.width),
+                    predicted: Double(drag.predictedEndTranslation.width), width: Double(width)) : nil
+                settleDeck(to: target, width: width)
+            }
+    }
+
+    private func settleDeck(to target: Int?, width: CGFloat) {
+        deckDragMode = nil
+        guard !reduceMotion else {
+            deckDragX = 0; deckPreview = nil
+            if let target { selectPage(target) }
+            return
+        }
+        guard deckDragX != 0 || target != nil else { deckPreview = nil; return }
+        deckSettling = true
+        if let target { deckPreview = target }
+        let end = target.map { $0 > pageIndex ? -width : width } ?? 0
+        withAnimation(.spring(duration: 0.30, bounce: target == nil ? 0.16 : 0.02), completionCriteria: .logicallyComplete) {
+            deckDragX = end
+        } completion: {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if let target {
+                    selectPage(target)
+                    // Prime the displayed city from the same verified cache used by its drag preview.
+                    // Only the ordinary selected-page task is allowed to issue a request.
+                    if let sample = freshDeckSnapshot(city) {
+                        var report = sample.value
+                        report.metrics = HybridStores.withAstronomy(report.metrics, city: city)
+                        reportTarget = LoadID(city, weatherKey, provider, 0)
+                        forecast = report; forecastFetchedAt = sample.fetchedAt
+                        hourlyPreview = nil; failure = nil
+                    }
+                }
+                deckDragX = 0; deckPreview = nil; deckSettling = false
+            }
+        }
+    }
+
     private var allowGlass: Bool { !reduceTransparency && contrast != .increased }
 
     @ViewBuilder private var dashboardDock: some View {
@@ -733,8 +879,9 @@ private struct WeatherHome: View {
         .accessibilityAddTraits(pageIndex == index ? .isSelected : [])
     }
 
-    private var backdrop: some View {
-        let theme = forecast?.current.icon ?? "cloud"
+    private var backdrop: some View { weatherBackdrop(forecast?.current.icon ?? "cloud") }
+
+    private func weatherBackdrop(_ theme: String) -> some View {
         let sky: [Color]
         let glow: Color
         switch theme {
@@ -1061,17 +1208,19 @@ private struct WeatherHome: View {
         Link("数据许可：CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
     }
 
-    private func hero(_ report: Forecast) -> some View {
+    private func hero(_ report: Forecast) -> some View { hero(report, showing: city, location: showingLocation) }
+
+    private func hero(_ report: Forecast, showing displayCity: City, location: Bool) -> some View {
         let now = report.current
         return VStack(spacing: 2) {
-            if showingLocation {
+            if location {
                 Label("当前位置", systemImage: "location.fill")
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
             }
-            Text(city.name).font(.system(.largeTitle, design: .default).weight(.medium))
+            Text(displayCity.name).font(.system(.largeTitle, design: .default).weight(.medium))
                 .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-            if !city.region.isEmpty && city.region != city.name {
-                Text(city.region).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.76))
+            if !displayCity.region.isEmpty && displayCity.region != displayCity.name {
+                Text(displayCity.region).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.76))
             }
             Text("\(now.temp)°")
                 .font(.system(size: min(heroTemperatureSize, 160), weight: .ultraLight)).monospacedDigit()
