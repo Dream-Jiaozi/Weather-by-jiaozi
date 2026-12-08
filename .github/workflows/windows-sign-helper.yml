@@ -26,7 +26,15 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo +stable build --locked -p zsign-cli --release
+          cargo +stable fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The optional GNU sha2 assembly fails to link on MSVC. Select the
+          # same digest algorithm's portable Rust implementation instead.
+          foreach ($manifest in @('crates/zsign/Cargo.toml','crates/zsign-core/Cargo.toml')) {
+            $text = Get-Content $manifest -Raw
+            $text.Replace('sha2 = { version = "0.10", features = ["asm"] }', 'sha2 = "0.10"') | Set-Content $manifest -Encoding utf8
+          }
+          cargo +stable build --offline -p zsign-cli --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build helper and test profile checks
         shell: pwsh
