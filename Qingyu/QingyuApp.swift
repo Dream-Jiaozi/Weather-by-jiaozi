@@ -158,7 +158,7 @@ private struct WeatherHome: View {
                 Image(systemName: symbol(now.icon)).symbolRenderingMode(.multicolor)
                     .font(.system(size: 60, weight: .medium)).accessibilityHidden(true)
             }
-            if !now.updated.isEmpty { Text("数据时间 \(now.updated)").font(.footnote).foregroundStyle(.white.opacity(.86)) }
+            if !now.updated.isEmpty { Text("数据时间 \(now.updated)").font(.footnote).foregroundStyle(.white.opacity(0.86)) }
         }
         .foregroundStyle(.white).padding(22)
         .background(LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing),
