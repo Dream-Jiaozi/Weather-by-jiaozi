@@ -94,6 +94,10 @@ struct WeatherDashboard: View {
                         .font(.caption).foregroundStyle(.white.opacity(0.76))
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
+            if hourly?.source == RegularWeatherProvider.openMeteo.name {
+                Link("Open-Meteo · CC BY 4.0", destination: RegularWeatherProvider.openMeteo.website)
+                    .font(.caption2).foregroundStyle(.white.opacity(0.82))
+            }
             Divider().overlay(.white.opacity(0.12)).accessibilityHidden(true)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 4) {
@@ -396,6 +400,7 @@ struct QWeatherAirCard: View {
     let action: () -> Void
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
@@ -410,7 +415,12 @@ struct QWeatherAirCard: View {
                     Text("和风天气 · 获取于 \(DashboardTime.label(sample.fetchedAt))")
                         .font(.caption).foregroundStyle(.white.opacity(0.76))
                     ForEach(Array(sample.value.attributions.enumerated()), id: \.offset) { _, attribution in
-                        Text(attribution).font(.caption2).foregroundStyle(.white.opacity(0.72))
+                        if let url = URL(string: attribution), url.scheme == "https", let host = url.host,
+                           QWeatherAttribution.isOfficial(host) {
+                            EmptyView()
+                        } else {
+                            Text(attribution).font(.caption2).foregroundStyle(.white.opacity(0.72))
+                        }
                     }
                 } else {
                     Text("和风天气 · 暂无数据").font(.headline)
@@ -421,6 +431,13 @@ struct QWeatherAirCard: View {
             .padding(16).weatherPanel(radius: 23, snowLanding: true)
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
+        if let official = sample?.value.attributions.compactMap({ URL(string: $0) }).first(where: { url in
+            url.scheme == "https" && url.host.map(QWeatherAttribution.isOfficial) == true
+        }) {
+            Link("前往和风天气", destination: official)
+                .font(.caption2).foregroundStyle(.white.opacity(0.82)).padding(.leading, 16)
+        }
+        }
     }
 }
 

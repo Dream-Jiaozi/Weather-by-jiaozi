@@ -3,6 +3,14 @@ import Foundation
 @main
 enum HybridTests {
     static func main() async throws {
+        assert(RegularWeatherProvider.china.apiKey("china-key") == "china-key")
+        assert(RegularWeatherProvider.openMeteo.apiKey("china-key") == "")
+        assert(RegularWeatherProvider.openMeteo.cacheFields(cityID: "city", chinaKey: "china-key")
+               == RegularWeatherProvider.openMeteo.cacheFields(cityID: "city", chinaKey: ""))
+        assert(RegularWeatherProvider.china.cacheFields(cityID: "city", chinaKey: "")
+               != RegularWeatherProvider.openMeteo.cacheFields(cityID: "city", chinaKey: ""))
+        assert(QWeatherAttribution.label("official", url: URL(string: "https://developer.qweather.com/attribution.html")!) == "前往和风天气")
+        assert(QWeatherAttribution.label("other", url: URL(string: "https://qweather.com.example.org/attribution.html")!) == "other")
         let config = QWeatherConfig(host: " HTTPS://abc123.qweatherapi.com/ ", key: "fixture-secret")!
         assert(config.host == "abc123.qweatherapi.com")
         assert(QWeatherConfig(host: "h2a9cf3mhs.xy.qweatherapi.com", key: "fixture-secret")?.host == "h2a9cf3mhs.xy.qweatherapi.com")

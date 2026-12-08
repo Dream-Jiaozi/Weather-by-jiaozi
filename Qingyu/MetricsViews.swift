@@ -156,7 +156,7 @@ struct WeatherMetricDetails: View {
                 Text("数据来源：和风天气 · 中国 AQI（cn-mee）").font(.footnote).foregroundStyle(.secondary)
                 ForEach(Array(aq.attributions.enumerated()), id: \.offset) { _, entry in
                     if let url = URL(string: entry), url.scheme == "https", url.host != nil {
-                        Link(entry, destination: url).font(.footnote)
+                        Link(QWeatherAttribution.label(entry, url: url), destination: url).font(.footnote)
                     } else { Text(entry).font(.footnote).foregroundStyle(.secondary) }
                 }
             } else {
