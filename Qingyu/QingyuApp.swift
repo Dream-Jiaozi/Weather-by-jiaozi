@@ -439,7 +439,8 @@ private struct WeatherHome: View {
                 switch item {
                 case .cities:
                     CityPicker(key: key, regular: provider, deck: deckCities,
-                               selectedCityID: usesLocation ? nil : savedCity.id, onLocation: {
+                               selectedCityID: usesLocation ? nil : savedCity.id, locationEnabled: usesLocation,
+                               onLocationChanged: setLocationEnabled, onDeckChange: updateCityDeck, onLocation: {
                         selectPage(0, forceLocation: true)
                     }, onSelect: selectCity)
                 case .sources:
@@ -474,11 +475,11 @@ private struct WeatherHome: View {
             .task(id: warningScope) { await reloadWarnings() }
             .task(id: airScope) { await reloadAir() }
             .onAppear {
-                if usesLocation { positioning.refresh(ask: true) }
+                if usesLocation { positioning.activate(ask: true) }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
-                    if usesLocation { positioning.refresh() }
+                    if usesLocation { positioning.activate() }
                     if forecast != nil { rescheduleBriefs() }
                 }
             }
@@ -502,10 +503,7 @@ private struct WeatherHome: View {
                       let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                       let name = params.first(where: { $0.name == "name" })?.value,
                       let chosen = WeatherAPI.cities.first(where: { $0.name == name }) else { return }
-                usesLocation = false
-                savedCity = chosen
-                SavedCity.save(chosen)
-                revision += 1
+                selectCity(chosen)
             }
         }
     }
@@ -768,6 +766,27 @@ private struct WeatherHome: View {
 
     private var pageIndex: Int { nativeDeck.slots.firstIndex(of: selectedNativeTab) ?? 0 }
 
+    private func updateCityDeck(_ items: [City]) {
+        guard !items.isEmpty else { return }
+        deckCities = items
+        SavedCity.saveDeck(items)
+        if !items.contains(where: { $0.id == savedCity.id }), let fallback = items.first {
+            savedCity = fallback
+            SavedCity.save(fallback)
+            compactHero = false
+        }
+    }
+
+    private func setLocationEnabled(_ enabled: Bool) {
+        if enabled {
+            selectPage(0, forceLocation: true)
+        } else if usesLocation {
+            positioning.deactivate()
+            usesLocation = false
+            requestedPage = .saved(savedCity.id)
+        }
+    }
+
     private func selectCity(_ next: City) {
         let pending = SavedCity.add(next, to: deckCities)
         deckCities = pending
@@ -779,7 +798,7 @@ private struct WeatherHome: View {
         guard nativeDeck.slots.indices.contains(index) else { return }
         let page = nativeDeck.slots[index]
         if page == selectedNativeTab {
-            if page == .location && forceLocation { positioning.refresh(ask: true, force: true) }
+            if page == .location && forceLocation { positioning.activate(ask: true, force: true) }
             return
         }
         requestedPage = page
@@ -803,9 +822,10 @@ private struct WeatherHome: View {
         switch page {
         case .location:
             usesLocation = true
-            positioning.refresh(ask: true)
+            positioning.activate(ask: true)
         case .saved:
             guard let next = nativePageCity(page) else { return }
+            positioning.deactivate()
             usesLocation = false
             savedCity = next
             SavedCity.save(next)
@@ -864,14 +884,20 @@ private struct WeatherHome: View {
                     .frame(width: 46, height: 44).contentShape(Rectangle()).dashboardGlass(allowGlass)
             }.accessibilityLabel("更多")
             Spacer(minLength: 0)
-            HStack(spacing: 0) {
-                pageButton(index: 0, name: "当前位置", systemImage: "location.fill")
-                ForEach(Array(nativeDeck.slots.dropFirst().enumerated()), id: \.element) { offset, slot in
-                    if let choice = nativePageCity(slot) {
-                        pageButton(index: offset + 1, name: choice.name, systemImage: nil)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        pageButton(index: 0, name: "当前位置", systemImage: "location.fill").id(0)
+                        ForEach(Array(nativeDeck.slots.dropFirst().enumerated()), id: \.element) { offset, slot in
+                            if let choice = nativePageCity(slot) {
+                                pageButton(index: offset + 1, name: choice.name, systemImage: nil).id(offset + 1)
+                            }
+                        }
                     }
-                }
+                }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize)
+                    .onChange(of: pageIndex, initial: true) { _, index in reader.scrollTo(index, anchor: .center) }
             }
+            .frame(maxWidth: CGFloat(min(5, nativeDeck.slots.count)) * 42)
             .dashboardGlass(allowGlass)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("天气城市页")
@@ -969,7 +995,7 @@ private struct WeatherHome: View {
             if !displayed.isEmpty {
                 HStack(spacing: 10) {
                     ForEach(displayed, id: \.self) { candidate in
-                        Link(candidate.name, destination: candidate.website).font(.caption2)
+                        Link(candidate == .qWeather ? "数据由和风天气提供" : candidate.name, destination: candidate.website).font(.caption2)
                     }
                 }.foregroundStyle(.white.opacity(0.85))
             }
@@ -1032,6 +1058,9 @@ private struct WeatherHome: View {
                 Section("地图与天文") {
                     Text("当前页面不显示地图瓦片。日出、日落与月相由设备本机估算。")
                     if provider == .openMeteo {
+                        Link("离线地名索引：GeoNames", destination: URL(string: "https://www.geonames.org/export/")!)
+                        Link("GeoNames · CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                        Text("离线索引已筛选、译名和去重，仅用于查询天气。")
                         Link("Open-Meteo 地名检索（GeoNames）", destination: URL(string: "https://open-meteo.com/en/docs/geocoding-api")!)
                     }
                 }
@@ -1595,6 +1624,9 @@ private struct CityPicker: View {
     let regular: RegularWeatherProvider
     let deck: [City]
     let selectedCityID: String?
+    let locationEnabled: Bool
+    let onLocationChanged: (Bool) -> Void
+    let onDeckChange: ([City]) -> Void
     let onLocation: () -> Void
     let onSelect: (City) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -1602,12 +1634,19 @@ private struct CityPicker: View {
     @State private var matches: [City] = []
     @State private var isSearching = false
     @State private var failure: String?
+    @State private var regions: [String] = []
+    @State private var localDeck: [City] = []
+    @State private var locationOn = false
 
     var body: some View {
         let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
         NavigationStack {
             List {
                 Section {
+                    Toggle("使用当前位置", isOn: $locationOn)
+                        .onChange(of: locationOn) { _, active in
+                            if active != locationEnabled { onLocationChanged(active) }
+                        }
                     Button {
                         onLocation()
                         dismiss()
@@ -1620,41 +1659,80 @@ private struct CityPicker: View {
                     }
                 }
                 if term.isEmpty {
-                    Section("天气页面") { ForEach(deck) { row($0) } }
+                    Section("天气页面 · (localDeck.count)/12") {
+                        ForEach(localDeck) { row($0) }
+                            .onMove { source, destination in
+                                localDeck.move(fromOffsets: source, toOffset: destination)
+                                onDeckChange(localDeck)
+                            }
+                            .onDelete { offsets in
+                                guard localDeck.count > offsets.count else {
+                                    failure = "请至少保留一个手动城市。"; return
+                                }
+                                localDeck.remove(atOffsets: offsets)
+                                onDeckChange(localDeck)
+                            }
+                        if let failure { Text(failure).font(.footnote).foregroundStyle(.secondary) }
+                    }
                     Section("推荐城市") {
-                        ForEach(WeatherAPI.cities.filter { candidate in !deck.contains { $0.id == candidate.id } }.prefix(10)) { row($0) }
+                        ForEach(WeatherAPI.cities.filter { candidate in !localDeck.contains { $0.id == candidate.id } }.prefix(10)) { row($0) }
+                    }
+                    Section("按地区离线浏览") {
+                        if regions.isEmpty { Text("正在读取离线索引…").font(.footnote) }
+                        ForEach(regions, id: \.self) { region in
+                            NavigationLink(region) {
+                                OfflineCityRegion(region: region) { city in
+                                    onSelect(city)
+                                    dismiss()
+                                }
+                            }
+                        }
+                        Link("GeoNames · CC BY 4.0", destination: URL(string: "https://www.geonames.org/export/")!)
+                            .font(.footnote)
                     }
                 } else {
                     if isSearching { ProgressView("搜索中…") }
                     if let failure { Text(failure).foregroundStyle(.secondary) }
                     if matches.isEmpty && !isSearching && failure == nil { Text("没找到城市，试试全名或拼音。").foregroundStyle(.secondary) }
                     ForEach(matches) { row($0) }
+                    Button("联网补充搜索") { Task { await remoteSearch(term) } }.disabled(isSearching)
                 }
             }
             .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "城市名或拼音")
             .navigationTitle("切换城市")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) { if term.isEmpty { EditButton() } }
+            }
+            .onAppear { if localDeck.isEmpty { localDeck = deck }; locationOn = locationEnabled }
+            .task { regions = await QingyuOfflineCities.shared.regions() }
             .task(id: term) {
                 guard !term.isEmpty else { matches = []; failure = nil; isSearching = false; return }
-                matches = WeatherAPI.cities.filter { $0.name.contains(term) }
+                matches = []
                 failure = nil
                 isSearching = true
-                do {
-                    try await Task.sleep(for: .milliseconds(300))
-                    let found = regular == .openMeteo
-                        ? try await WeatherAPI.search(term, key: "")
-                        : try await WeatherAPI.searchMainApp(term, key: key)
-                    try Task.checkCancellation()
-                    matches = found
-                    isSearching = false
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    failure = message(error)
-                    isSearching = false
-                }
+                let local = await QingyuOfflineCities.shared.search(term)
+                guard !Task.isCancelled else { return }
+                matches = local.isEmpty ? WeatherAPI.cities.filter { $0.name.localizedCaseInsensitiveContains(term) } : local
+                isSearching = false
             }
         }
+    }
+
+    @MainActor private func remoteSearch(_ term: String) async {
+        isSearching = true; failure = nil
+        do {
+            let found = regular == .china
+                ? try await WeatherAPI.searchMainApp(term, key: key)
+                : try await WeatherAPI.search(term, key: "")
+            guard text.trimmingCharacters(in: .whitespacesAndNewlines) == term else { return }
+            var seen = Set(matches.map(\.id))
+            matches += found.filter { seen.insert($0.id).inserted }
+        } catch {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines) == term { failure = message(error) }
+        }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines) == term { isSearching = false }
     }
 
     private func row(_ city: City) -> some View {
@@ -1676,6 +1754,27 @@ private struct CityPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct OfflineCityRegion: View {
+    let region: String
+    let onSelect: (City) -> Void
+    @State private var cities: [City] = []
+
+    var body: some View {
+        List {
+            ForEach(cities) { city in
+                Button { onSelect(city) } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(city.name)
+                        Text(city.region).font(.caption).foregroundStyle(.secondary)
+                    }
+                }.buttonStyle(.plain)
+            }
+        }
+        .navigationTitle(region)
+        .task(id: region) { cities = await QingyuOfflineCities.shared.places(in: region) }
     }
 }
 
@@ -1783,7 +1882,7 @@ private enum SavedCity {
         var items = saved
         if let index = items.firstIndex(where: { $0.id == city.id }) { items[index] = city }
         else { items.append(city) }
-        return Array(items.suffix(4))
+        return Array(items.suffix(12))
     }
 
     static func saveDeck(_ items: [City]) {
@@ -1851,6 +1950,7 @@ private final class CurrentPosition: NSObject, ObservableObject, CLLocationManag
     private var lastRequest = Date.distantPast
     private var inFlight = false
     private var awaitingPermission = false
+    private var enabled = false
 
     override init() {
         super.init()
@@ -1858,7 +1958,22 @@ private final class CurrentPosition: NSObject, ObservableObject, CLLocationManag
         manager.delegate = self
     }
 
-    func refresh(ask: Bool = false, force: Bool = false) {
+    func activate(ask: Bool = false, force: Bool = false) {
+        enabled = true
+        refresh(ask: ask, force: force)
+    }
+
+    func deactivate() {
+        enabled = false
+        inFlight = false
+        manager.stopUpdatingLocation()
+        geocoder.cancelGeocode()
+        lastRequest = .distantPast
+        city = nil
+    }
+
+    private func refresh(ask: Bool = false, force: Bool = false) {
+        guard enabled else { return }
         switch manager.authorizationStatus {
         case .notDetermined:
             status = "允许定位后，首页优先显示当前位置"
@@ -1888,7 +2003,7 @@ private final class CurrentPosition: NSObject, ObservableObject, CLLocationManag
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         inFlight = false
-        guard let point = locations.last, point.horizontalAccuracy >= 0,
+        guard enabled, let point = locations.last, point.horizontalAccuracy >= 0,
               CLLocationCoordinate2DIsValid(point.coordinate),
               abs(point.timestamp.timeIntervalSinceNow) < 600 else {
             if city == nil { status = "暂时没有可用的定位，显示常用城市。" }
@@ -1902,7 +2017,7 @@ private final class CurrentPosition: NSObject, ObservableObject, CLLocationManag
         city = City(name: "本地天气", region: "", lat: lat, lon: lon)
         Task { @MainActor in
             let results = try? await geocoder.reverseGeocodeLocation(CLLocation(latitude: lat, longitude: lon), preferredLocale: Locale(identifier: "zh_CN"))
-            guard city?.lat == lat, city?.lon == lon, let place = results?.first else { return }
+            guard enabled, city?.lat == lat, city?.lon == lon, let place = results?.first else { return }
             let name = place.locality ?? place.subAdministrativeArea ?? place.administrativeArea ?? "本地天气"
             let region = place.subLocality ?? place.administrativeArea ?? ""
             city = City(name: name, region: region, lat: lat, lon: lon)
@@ -2555,7 +2670,7 @@ private enum WeatherLegalCopy {
     ]
     static let privacy: [(String, String)] = [
         ("一、适用范围", "本政策说明由 Dream-Jiaozi 独立开发的晴屿天气如何使用查询参数和设备权限。应用没有开发者运营的登录账号，不通过开发者自建业务后端集中收集天气查询。用户主动打开第三方网页或配置独立服务时，相关处理另受该第三方或该服务管理者的规则约束。"),
-        ("二、地点、定位及第三方请求", "• 手动选城市即可查天气，不必开启设备定位。仅在你单独启用定位并允许系统权限后，应用才使用设备提供的位置来选当前地区和查天气。关闭定位后可继续手动选城市。\n• 中国天气（华风爱科）：启用该天气来源或用其联网搜地名时，可接收城市标识、搜索关键词或经纬度及你配置的中国天气认证凭据，用于搜地区、实况、预报等功能。\n• Open-Meteo：选择该天气来源时接收用于天气查询的经纬度和必要请求参数；使用其在线地名搜索时接收搜索词和国家或地区限定参数。它不接收你的中国天气或和风天气 Key。\n• 和风天气：配置该服务后，接收用于空气质量及预警查询的坐标、必要的查询参数和你的和风天气凭据。仅当你主动将常规天气切换至和风天气时，才向其发送同类必要参数和凭据以查询实况及预报。应用按各接口实现对部分坐标作取整；即便取整，坐标仍是位置相关信息。\n• 外部服务通常可从连接获知 IP 和请求时间；其留存和使用由各服务按自己的政策、合同和法规处理。通过文末链接可查服务资料。日出日落和月相由本机估算，本地计算本身不要求发送坐标。\n• iOS 若仍保留早期的独立自托管推送设置，只有用户专门配置、调用该旧服务时，才会涉及把通知设备令牌和订阅所需地点等参数给该服务。它不是当前和风预警查询的必要条件，系统通知授权也不等于启用该旧服务。"),
+        ("二、地点、定位及第三方请求", "• 手动选城市即可查天气，不必开启设备定位。仅在你单独启用定位并允许系统权限后，应用才使用设备提供的位置来选当前地区和查天气。关闭定位后可继续手动选城市。\n• 中国天气（华风爱科）：启用该天气来源或用其联网搜地名时，可接收城市标识、搜索关键词或经纬度及你配置的中国天气认证凭据，用于搜地区、实况、预报等功能。\n• Open-Meteo：选择该天气来源时接收用于天气查询的经纬度和必要请求参数；使用其在线地名搜索时接收搜索词和国家或地区限定参数。它不接收你的中国天气或和风天气 Key。\n• 和风天气：配置该服务后，接收用于空气质量及预警查询的坐标、必要的查询参数和你的和风天气凭据。仅当你主动将常规天气切换至和风天气时，才向其发送同类必要参数和凭据以查询实况及预报。应用按各接口实现对部分坐标作取整；即便取整，坐标仍是位置相关信息。\n• 外部服务通常可从连接获知 IP 和请求时间；其留存和使用由各服务按自己的政策、合同和法规处理。离线城市索引可在本机搜索，不会发送搜索词。通过文末链接可查服务资料。日出日落和月相由本机估算，本地计算本身不要求发送坐标。\n• iOS 若仍保留早期的独立自托管推送设置，只有用户专门配置、调用该旧服务时，才会涉及把通知设备令牌和订阅所需地点等参数给该服务。它不是当前和风预警查询的必要条件，系统通知授权也不等于启用该旧服务。"),
         ("三、设备内保存", "城市与偏好、必要的天气和预警缓存、通知安排以及协议同意版本和时间保存在设备内，以便恢复设置和在短时断网时展示有明确时间的缓存。缓存更新周期不是服务器保存期限。配置的 API 凭据保存在设备的受保护存储中（Android 由 Keystore 支持加密，iOS 使用 Keychain；可用性受系统和签名限制）。启用小组件时，支持的配置和显示数据可由系统允许的方式在本机应用与小组件之间共享；这不等于上传到开发者服务器。"),
         ("四、通知", "仅在你单独授予系统权限并启用相关功能时，应用才请求显示天气报或预警通知。可在应用或系统设置中关闭通知或相关计划。设备系统、网络及数据更新限制可能影响通知送达。通知权限不影响手动天气查询。"),
         ("五、管理与删除", "可在应用设置中更改城市、移除已填 API Key、关闭天气报；可在系统设置中撤回定位和通知权限。Android 可通过清除应用数据删除本机应用记录；iOS 可在应用内先清除凭据再卸载，系统钥匙串内容可能在卸载后保留。已发送到第三方的数据，由该第三方按其政策管理；如需查询或删除，应通过该服务的渠道办理。应用权限和数据用途有重要变化时，会适当提示并在依法需要时取得同意。"),
@@ -2574,10 +2689,8 @@ private enum RegularWeatherRouting {
     static func load(_ city: City, provider: RegularWeatherProvider, chinaKey: String, qConfig: QWeatherConfig?) async throws -> Forecast {
         guard provider == .qWeather else { return try await WeatherAPI.loadRegular(city, provider: provider, chinaKey: chinaKey) }
         guard let qConfig else { throw QWeatherAirError.denied }
-        async let current = QWeatherAir.forecastPayload(config: qConfig, kind: .current, lat: city.lat, lon: city.lon)
-        async let daily = QWeatherAir.forecastPayload(config: qConfig, kind: .daily, lat: city.lat, lon: city.lon)
-        let snapshot = try await current
-        let outlook = try? await daily
+        let snapshot = try await QWeatherAir.forecastPayload(config: qConfig, kind: .current, lat: city.lat, lon: city.lon)
+        let outlook = try? await QWeatherAir.forecastPayload(config: qConfig, kind: .daily, lat: city.lat, lon: city.lon)
         try Task.checkCancellation()
         return try QRegularWeatherDecoder.forecast(current: snapshot, daily: outlook)
     }
@@ -2593,10 +2706,10 @@ struct QRegularCredit: View {
     let lines: [String]
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Link("天气数据：和风天气", destination: RegularWeatherProvider.qWeather.website)
+            Link("数据由和风天气提供", destination: RegularWeatherProvider.qWeather.website)
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 if let url = URL(string: line), url.scheme == "https", url.host != nil {
-                    Link(line, destination: url)
+                    Link(QWeatherAttribution.label(line, url: url), destination: url)
                 } else { Text(line) }
             }
         }

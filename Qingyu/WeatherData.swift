@@ -793,7 +793,7 @@ enum QRegularWeatherDecoder {
         var days: [WeatherDay] = []
         var seen = Set<String>()
         for item in report?["days"] as? [JSON] ?? [] {
-            let stamp = item.string("forecastStartTime")
+            let stamp = item.object("daytime")?.string("forecastStartTime").nonEmptyWeatherString ?? item.string("forecastStartTime")
             guard let start = date(stamp) else { continue }
             let sourceDay = DashboardCalendar.dayKey(start)
             guard !seen.contains(sourceDay),
@@ -803,7 +803,7 @@ enum QRegularWeatherDecoder {
             let nightPart = item.object("nighttime")
             let dayRain = dayPart.object("precipitation")
             let nightRain = nightPart?.object("precipitation")
-            let chance = [percent(dayRain?["probability"]), percent(nightRain?["probability"])].compactMap { $0 }.max()
+            let chance = percent(dayRain?["probability"])
             var detail = DailyMetricReport(date: sourceDay)
             if let average = celsius(item["temperatureAvg"]) { detail.values[.average] = .init(average) }
             if let uv = finite(item["uvIndexMax"]), uv >= 0 { detail.values[.maximumUV] = .init(uv) }
@@ -898,3 +898,97 @@ enum QRegularWeatherDecoder {
         return value.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }
+
+
+struct QingyuOfflineCityIndex: Sendable {
+    struct Entry: Sendable {
+        let city: City
+        let aliases: [String]
+        let name: String
+        let plainName: String
+        let regions: [String]
+    }
+    let entries: [Entry]
+
+    init(tsv: String) {
+        entries = tsv.split(whereSeparator: \.isNewline).compactMap { row in
+            let cells = row.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false)
+            guard cells.count == 5, !cells[0].isEmpty, !cells[1].isEmpty,
+                  let lat = Double(cells[2]), let lon = Double(cells[3]),
+                  (-90...90).contains(lat), (-180...180).contains(lon) else { return nil }
+            let city = City(name: String(cells[0]), region: String(cells[1]), lat: lat, lon: lon)
+            return Entry(city: city, aliases: cells[4].split(separator: "|").map { Self.key(String($0)) },
+                         name: Self.key(city.name), plainName: Self.key(Self.strip(city.name)),
+                         regions: city.region.split(separator: "·").map { Self.key(Self.strip(String($0).trimmingCharacters(in: .whitespaces))) })
+        }
+    }
+
+    static func key(_ input: String) -> String {
+        input.folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .filter { $0.isLetter || $0.isNumber }
+    }
+
+    static func strip(_ name: String) -> String {
+        name.replacingOccurrences(of: "(特别行政区|特別行政區|自治区|自治區|自治州|自治县|自治縣|地区|地區|[省市县縣区區旗盟])$",
+                                  with: "", options: .regularExpression)
+    }
+
+    func search(_ query: String) -> [City] {
+        let term = Self.key(query)
+        guard !term.isEmpty else { return [] }
+        let words = query.split(whereSeparator: { $0.isWhitespace || "·,，/".contains($0) }).map { Self.key(String($0)) }
+        let matches: [(Int, Int)] = entries.enumerated().compactMap { offset, row in
+            let score: Int
+            if term == row.name { score = 0 }
+            else if term == row.plainName { score = 1 }
+            else if row.aliases.contains(term) { score = 2 }
+            else if row.regions.contains(where: { term == $0 + row.name || term == $0 + row.plainName })
+                     || term == row.regions.joined() + row.plainName
+                     || (words.count > 1 && words.allSatisfy { row.regions.contains($0) || row.name.contains($0) || row.aliases.contains($0) }) { score = 3 }
+            else if row.name.hasPrefix(term) { score = 4 }
+            else if row.aliases.contains(where: { $0.hasPrefix(term) }) { score = 5 }
+            else if row.name.contains(term) { score = 6 }
+            else if term.count >= 2 && row.aliases.contains(where: { $0.contains(term) }) { score = 7 }
+            else if row.regions.contains(term) { score = 8 }
+            else { return nil }
+            return (score, offset)
+        }
+        return matches.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 < $1.0 }
+            .prefix(24).map { entries[$0.1].city }
+    }
+
+    func regions() -> [String] {
+        Array(Set(entries.map { String($0.city.region.split(separator: "·").first ?? "").trimmingCharacters(in: .whitespaces) }))
+            .filter { !$0.isEmpty }.sorted { $0.localizedCompare($1) == .orderedAscending }
+    }
+
+    func places(in province: String) -> [City] {
+        entries.map(\.city).filter {
+            String($0.region.split(separator: "·").first ?? "").trimmingCharacters(in: .whitespaces) == province
+        }
+    }
+}
+
+actor QingyuOfflineCities {
+    static let shared = QingyuOfflineCities()
+    private var index: QingyuOfflineCityIndex?
+
+    private func read() -> QingyuOfflineCityIndex {
+        if let index { return index }
+        var data = Data()
+        for index in 1...4 {
+            guard let url = Bundle.main.url(forResource: "offline-cities-\(index)", withExtension: "part", subdirectory: "OfflineCities"),
+                  let bytes = try? Data(contentsOf: url) else { return QingyuOfflineCityIndex(tsv: "") }
+            data.append(bytes)
+        }
+        let loaded = QingyuOfflineCityIndex(tsv: String(data: data, encoding: .utf8) ?? "")
+        index = loaded
+        return loaded
+    }
+
+    func search(_ query: String) -> [City] { read().search(query) }
+    func regions() -> [String] { read().regions() }
+    func places(in province: String) -> [City] { read().places(in: province) }
+}
+
+private extension String { var nonEmptyWeatherString: String? { isEmpty ? nil : self } }

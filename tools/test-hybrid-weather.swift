@@ -3,8 +3,9 @@ import Foundation
 @main
 enum HybridTests {
     static func main() async throws {
-        let deck = WeatherNativeDeck(savedIDs: ["old", "a", "b", "a", "c", "d", ""])
-        assert(deck.slots == [.location, .saved("b"), .saved("a"), .saved("c"), .saved("d")])
+        let largerDeck = WeatherNativeDeck(savedIDs: (0..<9).map { "old\($0)" } + ["a", "b", "a", "c", "d", ""] )
+        assert(largerDeck.slots.count == 13 && Array(largerDeck.slots.suffix(4)) == [.saved("b"), .saved("a"), .saved("c"), .saved("d")])
+        let deck = WeatherNativeDeck(savedIDs: ["a", "b", "a", "c", "d", ""])
         assert(deck.selection(usesLocation: true, savedID: "a") == .location)
         assert(deck.selection(usesLocation: false, savedID: "a") == .saved("a"))
         assert(deck.selection(usesLocation: false, savedID: "invalid") == .saved("b"))
@@ -46,6 +47,9 @@ enum HybridTests {
             assert(request.value(forHTTPHeaderField: "X-QW-Api-Key") == "key-for-tests")
         }
         assert(configuredQ.forecastRequest(.hourly, lat: .infinity, lon: 110) == nil)
+        assert(QWeatherAir.explicitlyDeniedForecastHorizon(status: 403, bytes: Data("10 forecast days not supported on the plan".utf8)))
+        assert(!QWeatherAir.explicitlyDeniedForecastHorizon(status: 403, bytes: Data("API key not allowed".utf8)))
+        assert(!QWeatherAir.explicitlyDeniedForecastHorizon(status: 429, bytes: Data("forecast days not supported".utf8)))
         assert(RegularWeatherProvider.allCases.count == 3)
         assert(RegularWeatherProvider.qWeather.cacheFields(cityID: "city", chinaKey: "A", qIdentity: "host-A") !=
                RegularWeatherProvider.qWeather.cacheFields(cityID: "city", chinaKey: "A", qIdentity: "host-B"))

@@ -15,6 +15,10 @@ test -x "$app/Qingyu"
 test -f "$app/Info.plist"
 test -f "$app/Assets.car"
 test -f "$app/PrivacyInfo.xcprivacy"
+test -f "$app/OfflineCities/offline-cities-notice.txt"
+cities_checksum="$(cat "$app/OfflineCities"/offline-cities-{1,2,3,4}.part | shasum -a 256 | awk '{print $1}')"
+test "$cities_checksum" = '6a038cec258d738005d4c4df954fa5329057aaaf6facccb7c6d3db006e1884e9'
+test "$(cat "$app/OfflineCities"/offline-cities-{1,2,3,4}.part | wc -l | tr -d '[:space:]')" = 5068
 cp "$root/LICENSE" "$app/LICENSE.txt"
 widget="$app/PlugIns/QingyuWidget.appex"
 test -x "$widget/QingyuWidget"

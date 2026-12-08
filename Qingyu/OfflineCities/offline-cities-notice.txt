@@ -1,0 +1,12 @@
+GeoNames geographical database, licensed under Creative Commons Attribution 4.0 International.
+https://www.geonames.org/export/
+https://creativecommons.org/licenses/by/4.0/
+Modified for Qingyu: selected administrative divisions and seats, localized, disambiguated,
+deduplicated, and coordinates rounded. Geographical coordinates are for weather lookup only.
+GeoNames provides the source data as is; it does not certify coverage or accuracy.
+5068 index rows from CN, HK, MO and TW archives.
+Archive checksums (https://download.geonames.org/export/dump/):
+911d5c910bc78d4ed176d95200142383973bc5e036221fe4164ca38a12cbcb1b  CN.zip
+85ab67dbd3c6116af0d6885e6a5f477232a3fca8c9e333e67aa65724e49bff26  HK.zip
+5650dca74fa683d4eae92e575cfef8b2b46162c68fe67c119b7031e7dabd4397  MO.zip
+dca5059402e134bcdbf7da4b8337c563bd1d75d0226dcd1ccc81e5375e2df729  TW.zip

@@ -41,13 +41,13 @@ struct QWeatherConfig: Equatable, Sendable {
 
     enum WeatherProduct: String, CaseIterable { case current, daily, hourly }
 
-    func forecastRequest(_ kind: WeatherProduct, lat: Double, lon: Double) -> URLRequest? {
+    func forecastRequest(_ kind: WeatherProduct, lat: Double, lon: Double, days: Int = 10) -> URLRequest? {
         guard let pair = Self.coordinates(lat: lat, lon: lon) else { return nil }
         var url = URLComponents()
         url.scheme = "https"; url.host = host
         url.path = "/weather/v1/" + kind.rawValue + "/" + pair
         var query = [URLQueryItem(name: "localTime", value: "true"), URLQueryItem(name: "lang", value: "zh")]
-        if kind == .daily { query.append(.init(name: "days", value: "10")) }
+        if kind == .daily { query.append(.init(name: "days", value: String(days))) }
         if kind == .hourly { query.append(.init(name: "hours", value: "24")) }
         url.queryItems = query
         guard let endpoint = url.url else { return nil }
@@ -82,7 +82,7 @@ struct QWeatherConfig: Equatable, Sendable {
 }
 
 enum QWeatherAirError: LocalizedError {
-    case location, denied, quota, badResponse, unavailableCN
+    case location, denied, quota, badResponse, unavailableCN, horizonUnavailable
     var errorDescription: String? {
         switch self {
         case .location: return "和风天气无法使用此地的坐标。"
@@ -90,6 +90,7 @@ enum QWeatherAirError: LocalizedError {
         case .quota: return "和风天气请求额度已用完，请稍后再试。"
         case .badResponse: return "和风天气暂不可用，请稍后再试。"
         case .unavailableCN: return "和风天气没有返回该地区的中国 AQI。"
+        case .horizonUnavailable: return "当前和风套餐不支持所请求的预报天数。"
         }
     }
 }
@@ -123,14 +124,26 @@ enum QWeatherAir {
     }
 
     static func forecastPayload(config: QWeatherConfig, kind: QWeatherConfig.WeatherProduct, lat: Double, lon: Double) async throws -> Data {
-        try await payload(config.forecastRequest(kind, lat: lat, lon: lon))
+        do {
+            return try await payload(config.forecastRequest(kind, lat: lat, lon: lon), checkHorizon: kind == .daily)
+        } catch QWeatherAirError.horizonUnavailable where kind == .daily {
+            return try await payload(config.forecastRequest(kind, lat: lat, lon: lon, days: 7))
+        }
     }
 
-    private static func payload(_ validRequest: URLRequest?) async throws -> Data {
+    static func explicitlyDeniedForecastHorizon(status: Int, bytes: Data) -> Bool {
+        guard [400, 403].contains(status) else { return false }
+        let text = String(decoding: bytes.prefix(2048), as: UTF8.self).lowercased()
+        return text.range(of: #"days|forecast horizon|forecast length|预报天|预报时长"#, options: .regularExpression) != nil
+            && text.range(of: #"not supported|unavailable|not allowed|plan|subscription|不支持|权限|套餐"#, options: .regularExpression) != nil
+    }
+
+    private static func payload(_ validRequest: URLRequest?, checkHorizon: Bool = false) async throws -> Data {
         guard let request = validRequest else { throw QWeatherAirError.location }
         do {
             let (bytes, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw QWeatherAirError.badResponse }
+            if checkHorizon && explicitlyDeniedForecastHorizon(status: http.statusCode, bytes: bytes) { throw QWeatherAirError.horizonUnavailable }
             switch http.statusCode {
             case 200: break
             case 401, 403: throw QWeatherAirError.denied

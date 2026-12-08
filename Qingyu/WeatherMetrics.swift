@@ -355,7 +355,7 @@ struct WeatherNativeDeck: Equatable {
     init(savedIDs: [String]) {
         var known: Set<String> = []
         let stableIDs = savedIDs.reversed().filter { !$0.isEmpty && known.insert($0).inserted }
-        slots = [.location] + Array(stableIDs.prefix(4).reversed()).map(Slot.saved)
+        slots = [.location] + Array(stableIDs.prefix(12).reversed()).map(Slot.saved)
     }
 
     func selection(usesLocation: Bool, savedID: String) -> Slot {

@@ -456,15 +456,12 @@ struct QWeatherAirCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                Label("空气质量 · AQI CN", systemImage: "aqi.medium")
-                    .font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.78))
-                Spacer(minLength: 4)
-                Button(action: action) {
-                    Label("污染物详情", systemImage: "chevron.right")
-                        .labelStyle(.titleAndIcon).font(.caption.weight(.semibold))
-                        .frame(minHeight: 42)
-                }.buttonStyle(.plain)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) { heading; Spacer(minLength: 4); detailButton }
+                VStack(alignment: .leading, spacing: 2) {
+                    heading
+                    detailButton.frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
             if let sample {
                 Text("\(sample.value.displayValue) · \(sample.value.category)")
@@ -496,6 +493,18 @@ struct QWeatherAirCard: View {
         .padding(14).weatherPanel(radius: 21, snowLanding: true)
     }
 
+    private var heading: some View {
+        Label("空气质量 · AQI CN", systemImage: "aqi.medium")
+            .font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.78))
+    }
+
+    private var detailButton: some View {
+        Button(action: action) {
+            Label("污染物详情", systemImage: "chevron.right").font(.caption.weight(.semibold))
+                .frame(minHeight: 44)
+        }.buttonStyle(.plain)
+    }
+
     private var attributionDestination: URL {
         sample?.value.attributions.compactMap { URL(string: $0) }.first(where: {
             $0.scheme == "https" && $0.host.map(QWeatherAttribution.isOfficial) == true
@@ -503,8 +512,12 @@ struct QWeatherAirCard: View {
     }
 
     @ViewBuilder private var bottomLinks: some View {
-        Link("前往和风天气", destination: RegularWeatherProvider.qWeather.website)
-        Link("数据署名", destination: attributionDestination)
+        Link(destination: RegularWeatherProvider.qWeather.website) {
+            Text("数据由和风天气提供").frame(minHeight: 44)
+        }.font(.caption2)
+        Link(destination: attributionDestination) {
+            Text("前往和风天气").frame(minHeight: 44)
+        }.font(.caption2)
     }
 }
 
