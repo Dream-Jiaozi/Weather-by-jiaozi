@@ -1,4 +1,4 @@
-"""Check Android 15 immersive gestures and protected three-button scrolling."""
+"""Check Android 15 protected content under gesture and three-button navigation."""
 import re
 from pathlib import Path
 import subprocess
@@ -37,7 +37,7 @@ assert adb('shell', 'getprop', 'ro.build.version.sdk') == '35'
 adb('install', '-r', 'android/app/build/outputs/apk/debug/app-debug.apk')
 (width, height), density = size_and_density()
 assert height > width
-safe_pixels = round(28 * density / 160)
+safe_pixels = round(16 * density / 160)
 screenshot_dir = Path('android-15-screenshots')
 screenshot_dir.mkdir(exist_ok=True)
 adb('shell', 'cmd', 'uimode', 'night', 'yes')
@@ -103,6 +103,7 @@ adb('shell', 'am', 'start', '-W', '-n', f'{PKG}/.MainActivity')
 wait_for_text('搜索城市')
 print('PASS Android 15 welcome: visible on first launch, skippable without API Key, stays dismissed')
 
+viewport_bottoms = {}
 for navigation in ('gestural', 'threebutton'):
     overlay = f'com.android.internal.systemui.navbar.{navigation}'
     adb('shell', 'cmd', 'overlay', 'enable-exclusive', '--category', overlay)
@@ -113,10 +114,8 @@ for navigation in ('gestural', 'threebutton'):
     adb('shell', 'am', 'start', '-W', '-n', f'{PKG}/.MainActivity')
     x, y, r, b = viewport()
     assert r > x and b > y
-    if navigation == 'gestural':
-        assert b >= height - 2, ("gesture viewport should extend behind the bar", b, height)
-    else:
-        assert b <= height - safe_pixels + 2, ("three-button controls must stay clear", b, height)
+    assert b <= height - safe_pixels + 2, ("viewport must stay above system controls", b, height)
+    viewport_bottoms[navigation] = b
     for _ in range(5):
         adb('shell', 'input', 'swipe', str(width // 2), str(b - safe_pixels - 30), str(width // 2), str(y + 55), '290')
     time.sleep(1.5)
@@ -128,6 +127,7 @@ for navigation in ('gestural', 'threebutton'):
         subprocess.check_output(['adb', 'exec-out', 'screencap', '-p'], timeout=15)
     )
     foot = tuple(map(int, re.findall(r'\d+', footer.attrib['bounds'])))
-    assert foot[-1] <= height - safe_pixels + 2, (navigation, foot, height, safe_pixels)
-    mode = "edge-to-edge viewport" if navigation == "gestural" else "safe viewport"
-    print(f"PASS Android 15 {navigation}: {mode}, reachable footer clear of controls")
+    assert foot[-1] <= b + 2, (navigation, foot, b)
+    print(f"PASS Android 15 {navigation}: safe viewport, reachable footer clear of controls")
+assert viewport_bottoms['threebutton'] < viewport_bottoms['gestural'], viewport_bottoms
+print("PASS Android 15 reported mode insets: viewport adapts to navigation height")

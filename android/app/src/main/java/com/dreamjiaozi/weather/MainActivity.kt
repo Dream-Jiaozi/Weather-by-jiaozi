@@ -62,6 +62,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // We draw our own full-window background and leave system controls
+        // visible. Avoid a second contrast layer over our navigation area.
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         setContent {
             val dark = isSystemInDarkTheme()
             val scheme = if (dark) darkColorScheme(primary=Color(0xFFADC8FF), surface=Color(0xFF111A2C), background=Color(0xFF101726),
@@ -199,29 +202,25 @@ private fun WeatherScreen(activity: ComponentActivity) {
     }) { inset ->
         val direction = LocalLayoutDirection.current
         val nav = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues()
-        val gestures = WindowInsets.mandatorySystemGestures.asPaddingValues()
-        val taps = WindowInsets.tappableElement.asPaddingValues()
-        val sideNavigation = nav.calculateStartPadding(direction) > 0.dp ||
-            nav.calculateEndPadding(direction) > 0.dp
-        // Some gesture-navigation OEM builds report a smaller visible bar.
-        // Reserve a floor at the bottom, but do not add it for a side bar.
-        val gestureFloor = if (Build.VERSION.SDK_INT >= 29 && !sideNavigation) 28.dp else 0.dp
-        val bottomClearance = maxOf(inset.calculateBottomPadding(), nav.calculateBottomPadding(),
-            gestures.calculateBottomPadding(), taps.calculateBottomPadding(), gestureFloor)
-        val immersive = Build.VERSION.SDK_INT >= 29 && !sideNavigation && taps.calculateBottomPadding() < 32.dp
-        val listState = rememberLazyListState()
-        // The sky and gesture-mode scroll viewport draw edge to edge, with no
-        // app scrim or fade. A scroll-end inset keeps the final row reachable.
-        Box(Modifier.fillMaxSize().padding(
+        val systemGestures = WindowInsets.systemGestures.asPaddingValues()
+        val mandatoryGestures = WindowInsets.mandatorySystemGestures.asPaddingValues()
+        val tappable = WindowInsets.tappableElement.asPaddingValues()
+        // Preserve the immersive sky outside the viewport, but never let text
+        // or cards enter any bottom area the device reserves for system controls.
+        // OEMs report that area through different overlapping inset types.
+        val safeContent = PaddingValues(
             start = maxOf(inset.calculateStartPadding(direction), nav.calculateStartPadding(direction)),
             top = inset.calculateTopPadding(),
             end = maxOf(inset.calculateEndPadding(direction), nav.calculateEndPadding(direction)),
-            bottom = if (immersive) 0.dp else bottomClearance
-        ).clipToBounds().consumeWindowInsets(inset)) {
+            bottom = maxOf(inset.calculateBottomPadding(), nav.calculateBottomPadding(),
+                systemGestures.calculateBottomPadding(), mandatoryGestures.calculateBottomPadding(),
+                tappable.calculateBottomPadding())
+        )
+        val listState = rememberLazyListState()
+        Box(Modifier.fillMaxSize().padding(safeContent).clipToBounds().consumeWindowInsets(safeContent)) {
         PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,modifier=Modifier.fillMaxSize()) {
         LazyColumn(state=listState,
-            contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,
-                bottom=if (immersive) bottomClearance + 14.dp else 14.dp),
+            contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,bottom=14.dp),
             modifier=Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("qingyu-weather-viewport"),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             item {
