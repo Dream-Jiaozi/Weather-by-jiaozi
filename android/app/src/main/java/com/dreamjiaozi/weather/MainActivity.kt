@@ -1,6 +1,7 @@
 package com.dreamjiaozi.weather
 
 import android.os.Bundle
+import android.os.Build
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
@@ -17,6 +18,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -30,6 +32,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -66,7 +72,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun WeatherScreen(activity: ComponentActivity) {
     val context=LocalContext.current
@@ -168,20 +174,29 @@ private fun WeatherScreen(activity: ComponentActivity) {
         }
     }) { inset ->
         val direction = LocalLayoutDirection.current
-        val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val gestureBottom = WindowInsets.mandatorySystemGestures.asPaddingValues().calculateBottomPadding()
-        val bottomClearance = maxOf(inset.calculateBottomPadding(), navigationBottom, gestureBottom)
+        val nav = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues()
+        val gestures = WindowInsets.mandatorySystemGestures.asPaddingValues()
+        val taps = WindowInsets.tappableElement.asPaddingValues()
+        val sideNavigation = nav.calculateStartPadding(direction) > 0.dp ||
+            nav.calculateEndPadding(direction) > 0.dp
+        // Some gesture-navigation OEM builds report a smaller visible bar.
+        // Reserve a floor at the bottom, but do not add it for a side bar.
+        val gestureFloor = if (Build.VERSION.SDK_INT >= 29 && !sideNavigation) 28.dp else 0.dp
+        val bottomClearance = maxOf(inset.calculateBottomPadding(), nav.calculateBottomPadding(),
+            gestures.calculateBottomPadding(), taps.calculateBottomPadding(), gestureFloor)
         val background = MaterialTheme.colorScheme.background
-        Box(Modifier.fillMaxSize()) {
-        // Keep the scroll viewport edge-to-edge. The last item gets the bottom inset as scrollable space.
-        PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,
-            modifier=Modifier.fillMaxSize().padding(
-                start=inset.calculateStartPadding(direction),
-                top=inset.calculateTopPadding(),
-                end=inset.calculateEndPadding(direction)
-            ).consumeWindowInsets(inset)) {
-        LazyColumn(contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,bottom=bottomClearance+12.dp),
-            modifier=Modifier.fillMaxSize(),
+        val listState = rememberLazyListState()
+        Box(Modifier.fillMaxSize().padding(
+            start = maxOf(inset.calculateStartPadding(direction), nav.calculateStartPadding(direction)),
+            top = inset.calculateTopPadding(),
+            end = maxOf(inset.calculateEndPadding(direction), nav.calculateEndPadding(direction)),
+            bottom = bottomClearance
+        ).clipToBounds().consumeWindowInsets(inset)) {
+        // The scroll viewport stops above the system bar, even during a drag.
+        PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,modifier=Modifier.fillMaxSize()) {
+        LazyColumn(state=listState,
+            contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,bottom=14.dp),
+            modifier=Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("qingyu-weather-viewport"),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             item {
                 if(useLocation && locatedCity == null) {
@@ -235,9 +250,9 @@ private fun WeatherScreen(activity: ComponentActivity) {
             }
         }
         }
-        if (navigationBottom > 0.dp) {
-            // The bar remains legible without a solid band abruptly cutting off the scrolling cards.
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(navigationBottom)
+        if (listState.canScrollForward) {
+            // Fade inside the safe viewport; the system bar itself has a solid backdrop.
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp)
                 .background(Brush.verticalGradient(listOf(background.copy(alpha=0f),background))))
         }
         }
