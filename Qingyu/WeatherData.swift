@@ -34,29 +34,38 @@ struct Forecast {
     var current: WeatherNow
     var days: [WeatherDay]
     var source: String
+    var locationKey: String? = nil
+}
+
+struct WeatherAlert: Identifiable {
+    var id: String
+    var title: String
+    var source: String
+    var detail: String
 }
 
 enum WeatherKey {
-    private static let query: [String: Any] = [
+    private static func query(_ account: String) -> [String: Any] { [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: Bundle.main.bundleIdentifier ?? "com.dreamjiaozi.weather",
-        kSecAttrAccount as String: "weathercn-api-key"
-    ]
-    static func read() -> String {
-        var request = query
+        kSecAttrAccount as String: account
+    ] }
+    static func read(account: String = "weathercn-api-key") -> String {
+        var request = query(account)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return "" }
         return String(data: data, encoding: .utf8) ?? ""
     }
-    static func save(_ value: String) -> Bool {
+    static func save(_ value: String, account: String = "weathercn-api-key") -> Bool {
+        let query = query(account)
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
             return status == errSecSuccess || status == errSecItemNotFound
         }
-        guard (4...256).contains(trimmed.count), !trimmed.contains(where: \.isWhitespace) else { return false }
+        guard (4...(account == "weathercn-api-key" ? 256 : 4096)).contains(trimmed.count), !trimmed.contains(where: \.isWhitespace) else { return false }
         let data = Data(trimmed.utf8)
         let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status != errSecItemNotFound { return status == errSecSuccess }
@@ -280,8 +289,34 @@ enum WeatherAPI {
             let name=rawName.trimmingCharacters(in:.whitespacesAndNewlines)
             if !name.isEmpty && !names.contains(name) && name != "华风爱科" && name != "中国天气通" { names.append(name) }
         }
-        return Forecast(current:current,days:days,source:names.joined(separator:" · "))
+        return Forecast(current:current,days:days,source:names.joined(separator:" · "),locationKey:id)
     }
+    static func loadAlerts(_ id: String, key: String) async throws -> [WeatherAlert] {
+        guard keyIsSafe(id), !key.isEmpty else { return [] }
+        let raw = try await china("/alerts/v1/\(id).json", key, ["details": "true"])
+        guard let list = raw as? [JSON] else { throw WeatherFailure("预警服务返回的数据无效。") }
+        let now = Date().timeIntervalSince1970
+        var seen: Set<String> = []
+        return list.compactMap { entry in
+            let id = entry.string("AlertID")
+            let title = entry.object("Description")?.string("Localized") ?? ""
+            guard !id.isEmpty, !title.isEmpty else { return nil }
+            let areas = entry.objects("Area")
+            let active = areas.filter { area in
+                let start = area.coordinate("EpochStartTime") ?? 0
+                let end = area.coordinate("EpochEndTime") ?? .infinity
+                let action = area.object("LastAction")
+                return start <= now && (end <= 0 || end > now)
+                    && !(action?.string("English").lowercased().contains("cancel") ?? false)
+                    && !(action?.string("Localized").contains("解除") ?? false)
+            }
+            guard (areas.isEmpty || !active.isEmpty), seen.insert(id).inserted else { return nil }
+            let source = entry.string("Source")
+            let detail = (active.first?.string("Text") ?? "")
+            return WeatherAlert(id: id, title: title, source: source, detail: [detail, source].filter { !$0.isEmpty }.joined(separator: "\n"))
+        }
+    }
+
     private static func localCondition(_ src:JSON?, day:Bool) -> (String,String)? {
         guard let code=src?.number("WeatherCode") else { return nil }
         let names=["晴","多云","阴","阵雨","雷阵雨","雷阵雨伴有冰雹","雨夹雪","小雨","中雨","大雨","暴雨","大暴雨","特大暴雨","阵雪","小雪","中雪","大雪","暴雪","雾","冻雨","沙尘暴","小到中雨","中到大雨","大到暴雨","暴雨到大暴雨","大暴雨到特大暴雨","小到中雪","中到大雪","大到暴雪","浮尘","扬沙","强沙尘暴","浓雾","龙卷风"]

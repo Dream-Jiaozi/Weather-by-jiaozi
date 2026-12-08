@@ -1,14 +1,26 @@
 import SwiftUI
+import CoreLocation
+import UIKit
+import UserNotifications
 
 @main
 struct QingyuApp: App {
+    @UIApplicationDelegateAdaptor(PushRegistration.self) private var pushRegistration
     var body: some Scene {
-        WindowGroup { WeatherHome() }
+        WindowGroup { WeatherHome().environmentObject(pushRegistration) }
     }
 }
 
 private struct WeatherHome: View {
-    @State private var city = SavedCity.load()
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var push: PushRegistration
+    @StateObject private var positioning = CurrentPosition()
+    @State private var savedCity = SavedCity.load()
+    @State private var usesLocation = true
+    @State private var alerts: [WeatherAlert]?
+    @State private var alertQuery: String?
+    private var city: City { (usesLocation ? positioning.city : nil) ?? savedCity }
+    private var showingLocation: Bool { usesLocation && positioning.city != nil }
     @State private var key = WeatherKey.read()
     @State private var forecast: Forecast?
     @State private var failure: String?
@@ -17,7 +29,7 @@ private struct WeatherHome: View {
     @State private var sheet: Panel?
 
     enum Panel: String, Identifiable {
-        case cities, sources
+        case cities, sources, alerts
         var id: String { rawValue }
     }
 
@@ -25,6 +37,11 @@ private struct WeatherHome: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if usesLocation && !showingLocation {
+                        Label(positioning.status, systemImage: "location")
+                            .font(.footnote).padding(12).weatherPanel(radius: 16)
+                            .accessibilityElement(children: .combine)
+                    }
                     if let failure {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(forecast == nil ? "暂时没取到天气" : "刷新失败，仍显示上次数据", systemImage: "exclamationmark.circle")
@@ -39,6 +56,18 @@ private struct WeatherHome: View {
 
                     if let forecast {
                         hero(forecast)
+                        if let alerts, !alerts.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label("当前气象预警", systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.yellow).font(.headline)
+                                ForEach(alerts) { alert in
+                                    DisclosureGroup {
+                                        Text(alert.detail.isEmpty ? alert.source : alert.detail)
+                                            .font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+                                    } label: { Text(alert.title).font(.subheadline.weight(.semibold)) }
+                                }
+                            }.padding(15).weatherPanel(radius: 23)
+                        }
                         if !forecast.days.isEmpty { week(forecast.days) }
                         metrics(forecast.current)
                     } else if loading {
@@ -54,7 +83,7 @@ private struct WeatherHome: View {
                                 .font(.footnote).foregroundStyle(.white.opacity(0.86))
                         }
                         Spacer()
-                        Button { revision += 1 } label: {
+                        Button { if usesLocation { positioning.refresh(force: true) }; revision += 1 } label: {
                             Label("刷新", systemImage: "arrow.clockwise").font(.subheadline.weight(.medium))
                                 .padding(.horizontal, 12).padding(.vertical, 8).liquidControl()
                         }
@@ -79,42 +108,58 @@ private struct WeatherHome: View {
                         .accessibilityLabel("切换城市")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { sheet = .sources } label: { Label("数据源",systemImage:"slider.horizontal.3") }
-                        .accessibilityLabel("数据源")
+                    Menu {
+                        Button { sheet = .sources } label: { Label("天气数据源", systemImage: "slider.horizontal.3") }
+                        Button { sheet = .alerts } label: { Label("预警推送", systemImage: "bell") }
+                    } label: { Label("设置", systemImage: "ellipsis.circle") }
+                    .accessibilityLabel("设置")
                 }
             }
             .sheet(item: $sheet) { item in
                 switch item {
                 case .cities:
-                    CityPicker(key: key) { next in
-                        if next != city { forecast = nil }
-                        city = next
-                        // Do not store provider-returned locations or identifiers.
+                    CityPicker(key: key, onLocation: {
+                        usesLocation = true
+                        positioning.refresh(ask: true, force: true)
+                    }) { next in
+                        usesLocation = false
+                        savedCity = next
+                        // Only manually selected cities from the default provider are saved.
                         if key.isEmpty { SavedCity.save(next) }
-                        revision += 1
                     }
                 case .sources:
                     SourcePicker(key: key) { next in
-                        if next != key { forecast = nil }
                         if next.isEmpty != key.isEmpty {
-                            city = key.isEmpty ? City(name: city.name, region: city.region, lat: city.lat, lon: city.lon) : SavedCity.load()
+                            savedCity = key.isEmpty
+                                ? City(name: savedCity.name, region: savedCity.region, lat: savedCity.lat, lon: savedCity.lon)
+                                : SavedCity.load()
                         }
                         key = next
                         revision += 1
                     }
+                case .alerts:
+                    AlertPushSettings(city: city, locationKey: reportCity.map { LoadID($0, key, revision) } == LoadID(city, key, revision) && reportKey == key ? alertQuery : nil)
                 }
             }
-            .task(id: revision) { await reload() }
+            .task(id: LoadID(city, key, revision)) { await reload() }
+            .onAppear {
+                if usesLocation { positioning.refresh(ask: true) }
+                push.renew()
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    if usesLocation { positioning.refresh() }
+                    push.renew()
+                }
+            }
             .onOpenURL { url in
                 guard url.scheme == "qingyuweather", url.host == "city",
                       let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                       let name = params.first(where: { $0.name == "name" })?.value,
                       let chosen = WeatherAPI.cities.first(where: { $0.name == name }) else { return }
-                if chosen != city {
-                    forecast = nil
-                    city = chosen
-                    if key.isEmpty { SavedCity.save(chosen) }
-                }
+                usesLocation = false
+                savedCity = chosen
+                if key.isEmpty { SavedCity.save(chosen) }
                 revision += 1
             }
         }
@@ -156,16 +201,39 @@ private struct WeatherHome: View {
         .accessibilityHidden(true)
     }
 
+    private struct LoadID: Equatable {
+        let lat: Double; let lon: Double; let placeID: String?
+        let key: String; let revision: Int
+        init(_ city: City, _ key: String, _ revision: Int) {
+            lat = city.lat; lon = city.lon; placeID = city.locationKey
+            self.key = key; self.revision = revision
+        }
+    }
+    @State private var reportCity: City?
+    @State private var reportKey: String?
+
     @MainActor private func reload() async {
-        loading = true
-        failure = nil
         let selected = city
         let selectedKey = key
+        if reportCity != selected || reportKey != selectedKey {
+            forecast = nil
+            alerts = nil
+            alertQuery = nil
+        }
+        loading = true
+        failure = nil
         do {
             let report = try await WeatherAPI.load(selected, key: selectedKey)
             try Task.checkCancellation()
             forecast = report
+            reportCity = selected
+            reportKey = selectedKey
+            alertQuery = report.locationKey
             loading = false
+            if let id = report.locationKey {
+                let fresh = try? await WeatherAPI.loadAlerts(id, key: selectedKey)
+                if !Task.isCancelled { alerts = fresh }
+            }
         } catch {
             guard !Task.isCancelled else { return }
             failure = message(error)
@@ -176,6 +244,10 @@ private struct WeatherHome: View {
     private func hero(_ report: Forecast) -> some View {
         let now = report.current
         return VStack(spacing: 3) {
+            if showingLocation {
+                Label("当前位置", systemImage: "location.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+            }
             Text(city.name).font(.system(size: 35, weight: .medium)).accessibilityAddTraits(.isHeader)
             if !city.region.isEmpty && city.region != city.name {
                 Text(city.region).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.76))
@@ -271,6 +343,7 @@ private struct WeatherHome: View {
 
 private struct CityPicker: View {
     let key: String
+    let onLocation: () -> Void
     let onSelect: (City) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -282,6 +355,12 @@ private struct CityPicker: View {
         let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
         NavigationStack {
             List {
+                Section {
+                    Button {
+                        onLocation()
+                        dismiss()
+                    } label: { Label("当前位置", systemImage: "location.fill") }
+                }
                 if term.isEmpty {
                     Section("常用城市") { ForEach(WeatherAPI.cities.prefix(10)) { row($0) } }
                 } else {
@@ -438,5 +517,289 @@ private func symbol(_ icon: String) -> String {
     case "storm": return "cloud.bolt.rain.fill"
     case "fog": return "cloud.fog.fill"
     default: return "cloud.sun.fill"
+    }
+}
+
+@MainActor
+private final class CurrentPosition: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var city: City?
+    @Published private(set) var status = "定位中，暂显示常用城市"
+    private let manager = CLLocationManager()
+    private let geocoder = CLGeocoder()
+    private var lastRequest = Date.distantPast
+    private var inFlight = false
+    private var awaitingPermission = false
+
+    override init() {
+        super.init()
+        manager.desiredAccuracy = kCLLocationAccuracyKilometer
+        manager.delegate = self
+    }
+
+    func refresh(ask: Bool = false, force: Bool = false) {
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            status = "允许定位后，首页优先显示当前位置"
+            if ask && !awaitingPermission {
+                awaitingPermission = true
+                manager.requestWhenInUseAuthorization()
+            }
+        case .authorizedAlways, .authorizedWhenInUse:
+            guard !inFlight, force || Date().timeIntervalSince(lastRequest) > 60 else { return }
+            inFlight = true
+            lastRequest = Date()
+            if city == nil { status = "定位中，暂显示常用城市" }
+            manager.requestLocation()
+        case .denied, .restricted:
+            city = nil
+            status = "未启用定位，显示常用城市。可在 iOS 设置里开启定位权限。"
+        @unknown default:
+            city = nil
+            status = "当前无法定位，显示常用城市。"
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus != .notDetermined { awaitingPermission = false }
+        refresh()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        inFlight = false
+        guard let point = locations.last, point.horizontalAccuracy >= 0,
+              CLLocationCoordinate2DIsValid(point.coordinate),
+              abs(point.timestamp.timeIntervalSinceNow) < 600 else {
+            if city == nil { status = "暂时没有可用的定位，显示常用城市。" }
+            return
+        }
+        let lat = (point.coordinate.latitude * 100).rounded() / 100
+        let lon = (point.coordinate.longitude * 100).rounded() / 100
+        let previous = city
+        if previous?.lat == lat && previous?.lon == lon { return }
+        geocoder.cancelGeocode()
+        city = City(name: "本地天气", region: "", lat: lat, lon: lon)
+        Task { @MainActor in
+            let results = try? await geocoder.reverseGeocodeLocation(CLLocation(latitude: lat, longitude: lon), preferredLocale: Locale(identifier: "zh_CN"))
+            guard city?.lat == lat, city?.lon == lon, let place = results?.first else { return }
+            let name = place.locality ?? place.subAdministrativeArea ?? place.administrativeArea ?? "本地天气"
+            let region = place.subLocality ?? place.administrativeArea ?? ""
+            city = City(name: name, region: region, lat: lat, lon: lon)
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        inFlight = false
+        if city == nil && manager.authorizationStatus != .denied {
+            status = "暂时无法获取定位，显示常用城市。"
+        }
+    }
+}
+
+private struct AlertSubscription: Codable {
+    var server: URL
+    var bearer: String
+    var locationKey: String
+    var city: String
+    var token: String? = nil
+
+    static func endpoint(_ raw: String) -> URL? {
+        guard var c = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              c.scheme?.lowercased() == "https", let host = c.host, !host.isEmpty,
+              c.user == nil, c.password == nil, c.query == nil, c.fragment == nil,
+              ["", "/", "/v1/subscription"].contains(c.path) else { return nil }
+        c.path = "/v1/subscription"
+        return c.url
+    }
+}
+
+private final class PushNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor
+private final class PushRegistration: NSObject, UIApplicationDelegate, ObservableObject {
+    private static let account = "qingyu-alert-subscription"
+    private static let session = URLSession(configuration: .ephemeral, delegate: PushNoRedirect(), delegateQueue: nil)
+    @Published private(set) var subscription: AlertSubscription?
+    @Published private(set) var busy = false
+    @Published private(set) var status = ""
+    private var lastRenew = Date.distantPast
+    private var pending: CheckedContinuation<String?, Never>?
+    private var timeout: Task<Void, Never>?
+
+    override init() {
+        let raw = WeatherKey.read(account: Self.account)
+        let data = Data(base64Encoded: raw)
+        subscription = data.flatMap { try? JSONDecoder().decode(AlertSubscription.self, from: $0) }
+        super.init()
+    }
+
+    func renew() {
+        guard let subscription, !busy, Date().timeIntervalSince(lastRenew) > 600 else { return }
+        lastRenew = Date()
+        update(subscription, ask: false)
+    }
+
+    func update(_ settings: AlertSubscription, ask: Bool) {
+        guard !busy else { return }
+        busy = true
+        status = "正在注册预警推送…"
+        Task { @MainActor in
+            defer { busy = false }
+            let center = UNUserNotificationCenter.current()
+            let granted: Bool
+            if ask {
+                granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+            } else {
+                let permission = (await center.notificationSettings()).authorizationStatus
+                granted = permission == .authorized || permission == .provisional || permission == .ephemeral
+            }
+            guard granted else {
+                if let old = subscription, let token = old.token {
+                    _ = await request("DELETE", old, token)
+                }
+                status = "通知权限未开启。"
+                return
+            }
+            guard let token = await register() else {
+                status = "未取得 APNs 设备令牌。请检查网络，以及安装包签名是否启用了推送能力。"
+                return
+            }
+            if let old = subscription, let oldToken = old.token, oldToken != token {
+                guard await request("DELETE", old, oldToken) else {
+                    status = "旧设备令牌退订失败，稍后再试。"
+                    return
+                }
+            }
+            var next = settings
+            next.token = token
+            guard let encoded = try? JSONEncoder().encode(next),
+                  WeatherKey.save(encoded.base64EncodedString(), account: Self.account) else {
+                status = "无法将推送配置保存到钥匙串。"
+                return
+            }
+            subscription = next
+            if await request("POST", next, token) {
+                status = "服务端已确认订阅。"
+            } else {
+                status = "服务端未确认订阅。请检查 HTTPS 地址、订阅口令和服务状态，然后重试。"
+            }
+        }
+    }
+
+    func disable() {
+        guard let subscription, !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            if let token = subscription.token, !(await request("DELETE", subscription, token)) {
+                status = "服务端未确认退订。请重试，或先在 iOS 设置里关闭通知。"
+                return
+            }
+            guard WeatherKey.save("", account: Self.account) else {
+                status = "已向服务端退订，但未能清除本机配置。请再试一次。"
+                return
+            }
+            self.subscription = nil
+            UIApplication.shared.unregisterForRemoteNotifications()
+            status = "已关闭预警推送。"
+        }
+    }
+
+    private func register() async -> String? {
+        await withCheckedContinuation { continuation in
+            pending = continuation
+            timeout = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                finish(nil)
+            }
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    private func finish(_ token: String?) {
+        timeout?.cancel()
+        timeout = nil
+        let callback = pending
+        pending = nil
+        callback?.resume(returning: token)
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        finish(deviceToken.map { String(format: "%02x", $0) }.joined())
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        finish(nil)
+    }
+
+    private func request(_ method: String, _ settings: AlertSubscription, _ token: String) async -> Bool {
+        var req = URLRequest(url: settings.server, timeoutInterval: 12)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer " + settings.bearer, forHTTPHeaderField: "Authorization")
+        var body = ["token": token]
+        if method == "POST" { body["locationKey"] = settings.locationKey }
+        req.httpBody = try? JSONEncoder().encode(body)
+        let response = try? await Self.session.data(for: req).1 as? HTTPURLResponse
+        return response?.statusCode == 204
+    }
+}
+
+private struct AlertPushSettings: View {
+    let city: City
+    let locationKey: String?
+    @EnvironmentObject private var push: PushRegistration
+    @Environment(\.dismiss) private var dismiss
+    @State private var server = ""
+    @State private var bearer = ""
+    @State private var validation = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let sub = push.subscription {
+                    Section("订阅地区") {
+                        Text(sub.city)
+                        Button("重试订阅") { push.update(sub, ask: true) }
+                        Button("退订并关闭", role: .destructive) { push.disable() }
+                    }
+                } else {
+                    Section("订阅地区") {
+                        Text(city.name)
+                        if locationKey == nil {
+                            Text("请先切换到华风爱科，并等待该地区天气成功加载。").font(.footnote)
+                        }
+                    }
+                    Section("自建预警服务") {
+                        TextField("HTTPS 服务地址", text: $server).keyboardType(.URL)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        SecureField("订阅口令", text: $bearer).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("启用预警推送") {
+                            guard let endpoint = AlertSubscription.endpoint(server), let locationKey,
+                                  bearer.range(of: "^[A-Za-z0-9_-]{43,128}$", options: .regularExpression) != nil else {
+                                validation = "请填写有效 HTTPS 地址和订阅口令。"
+                                return
+                            }
+                            validation = ""
+                            push.update(AlertSubscription(server: endpoint, bearer: bearer, locationKey: locationKey, city: city.name), ask: true)
+                        }.disabled(locationKey == nil)
+                    }
+                }
+                if !validation.isEmpty { Text(validation).font(.footnote).foregroundStyle(.red) }
+                if !push.status.isEmpty { Text(push.status).font(.footnote) }
+                Section {
+                    Text("订阅固定地区的橙色和红色预警。服务端只接收地区代码和 APNs 设备令牌，不接收 GPS 坐标。需要自建服务和支持 APNs 的签名；不替代官方应急通知。")
+                        .font(.footnote)
+                }
+            }
+            .disabled(push.busy)
+            .navigationTitle("预警推送")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+        }
     }
 }
