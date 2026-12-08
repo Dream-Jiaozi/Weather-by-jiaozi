@@ -129,7 +129,7 @@ private struct WeatherHome: View {
                         Button { Task { await reload() } } label: { Label("刷新天气", systemImage: "arrow.clockwise") }
                             .disabled(loading)
                         Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
-                        Button { sheet = .alerts } label: { Label("预警推送", systemImage: "bell") }
+                        Button { sheet = .alerts } label: { Label("通知与预警", systemImage: "bell") }
                     } label: { Label("更多", systemImage: "ellipsis.circle") }
                     .accessibilityLabel("更多")
                 }
@@ -171,7 +171,8 @@ private struct WeatherHome: View {
                         revision += 1
                     }
                 case .alerts:
-                    AlertPushSettings(city: city, locationKey: reportCity.map { LoadID($0, key, revision) } == LoadID(city, key, revision) && reportKey == key ? alertQuery : nil)
+                    AlertPushSettings(city: city, locationKey: reportCity.map { LoadID($0, key, revision) } == LoadID(city, key, revision) && reportKey == key ? alertQuery : nil,
+                                      currentAlerts: reportCity == city && reportKey == key ? (alerts ?? []) : [])
                 }
             }
             .task(id: LoadID(city, key, revision)) { await reload() }
@@ -296,7 +297,10 @@ private struct WeatherHome: View {
                 alertQuery = report.locationKey
                 if let id = report.locationKey {
                     let fresh = try? await WeatherAPI.loadAlerts(id, key: selectedKey)
-                    if !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target { alerts = fresh }
+                    if !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target {
+                        alerts = fresh
+                        await LocalWeatherAlerts.deliver((fresh ?? []).map(\.localCandidate), cityName: selected.name)
+                    }
                 }
             } catch {
                 guard !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target else { return }
@@ -686,7 +690,7 @@ private final class PushNoRedirect: NSObject, URLSessionTaskDelegate, @unchecked
 }
 
 @MainActor
-private final class PushRegistration: NSObject, UIApplicationDelegate, ObservableObject {
+private final class PushRegistration: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     private static let account = "qingyu-alert-subscription"
     private static let session = URLSession(configuration: .ephemeral, delegate: PushNoRedirect(), delegateQueue: nil)
     @Published private(set) var subscription: AlertSubscription?
@@ -701,6 +705,16 @@ private final class PushRegistration: NSObject, UIApplicationDelegate, Observabl
         let data = Data(base64Encoded: raw)
         subscription = data.flatMap { try? JSONDecoder().decode(AlertSubscription.self, from: $0) }
         super.init()
+    }
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
     }
 
     func renew() {
@@ -818,6 +832,7 @@ private final class PushRegistration: NSObject, UIApplicationDelegate, Observabl
 private struct AlertPushSettings: View {
     let city: City
     let locationKey: String?
+    let currentAlerts: [WeatherAlert]
     @EnvironmentObject private var push: PushRegistration
     @Environment(\.dismiss) private var dismiss
     @State private var server = ""
@@ -827,6 +842,7 @@ private struct AlertPushSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                LocalNotificationsSections(city: city, currentAlerts: currentAlerts)
                 if let sub = push.subscription {
                     Section("订阅地区") {
                         Text(sub.city)
@@ -863,9 +879,108 @@ private struct AlertPushSettings: View {
                 }
             }
             .disabled(push.busy)
-            .navigationTitle("预警推送")
+            .navigationTitle("通知与预警")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+        }
+    }
+}
+
+@MainActor
+private struct LocalNotificationsSections: View {
+    let city: City
+    let currentAlerts: [WeatherAlert]
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("qingyu-local-alerts-enabled") private var localEnabled = false
+    @AppStorage("qingyu-local-notification-test-delay") private var delay = LocalNotificationTest.defaultDelay
+    @State private var permission: UNAuthorizationStatus?
+    @State private var testDue: Date?
+    @State private var working = false
+    @State private var feedback: String?
+
+    var body: some View {
+        Section {
+            Toggle("本地气象预警", isOn: Binding(get: { localEnabled }, set: setLocalAlerts))
+                .disabled(working)
+            Text("打开或刷新 App 时检查华风爱科的橙色、红色预警。关闭 App 后，不会靠本地通知持续检查新预警。")
+                .font(.footnote).foregroundStyle(.secondary)
+        } header: { Text("本地通知") }
+
+        Section {
+            Stepper("测试延迟：\(delay) 秒", value: $delay, in: LocalNotificationTest.allowed)
+                .disabled(working)
+            Button("发送测试通知") { startTest() }.disabled(working)
+            Text("默认 5 秒。测试通知由这台 iPhone 发送，不用 APNs，也不会生成真实预警。")
+                .font(.footnote).foregroundStyle(.secondary)
+
+            if let due = testDue {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let left = max(0, Int(ceil(due.timeIntervalSince(context.date))))
+                    if left > 0 {
+                        Label("测试通知将在约 \(left) 秒后发送", systemImage: "timer")
+                            .font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                    } else {
+                        Text("已到预计发送时间，请看系统横幅或通知中心。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let feedback { Text(feedback).font(.footnote).foregroundStyle(.secondary) }
+            if permission == .denied {
+                Button("去系统设置开启通知") {
+                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                    UIApplication.shared.open(url)
+                }
+            }
+        } header: { Text("测试通知") }
+
+        .task { await updateStatus() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await updateStatus() } }
+        }
+    }
+
+    private func updateStatus() async {
+        let center = UNUserNotificationCenter.current()
+        permission = (await center.notificationSettings()).authorizationStatus
+    }
+
+    private func authorize() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        var status = (await center.notificationSettings()).authorizationStatus
+        if status == .notDetermined {
+            do { _ = try await center.requestAuthorization(options: [.alert, .sound]) }
+            catch { feedback = "无法请求通知权限。"; return false }
+            status = (await center.notificationSettings()).authorizationStatus
+        }
+        permission = status
+        if LocalNotificationTest.mayDeliver(status) { return true }
+        feedback = "通知权限未开启，请在系统设置中允许通知。"
+        return false
+    }
+
+    private func setLocalAlerts(_ requested: Bool) {
+        if !requested { localEnabled = false; feedback = nil; return }
+        guard !working else { return }
+        working = true
+        feedback = nil
+        Task { @MainActor in
+            defer { working = false }
+            guard await authorize() else { return }
+            localEnabled = true
+            await LocalWeatherAlerts.deliver(currentAlerts.map(\.localCandidate), cityName: city.name)
+        }
+    }
+
+    private func startTest() {
+        guard !working else { return }
+        working = true
+        feedback = nil
+        Task { @MainActor in
+            defer { working = false }
+            guard await authorize() else { return }
+            do { testDue = try await LocalNotificationTest.schedule(delay: delay) }
+            catch { feedback = "测试通知没有安排成功，请稍后重试。" }
         }
     }
 }

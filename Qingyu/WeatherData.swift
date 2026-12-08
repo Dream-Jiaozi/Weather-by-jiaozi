@@ -43,6 +43,8 @@ struct WeatherAlert: Identifiable {
     var title: String
     var source: String
     var detail: String
+    var severity: String? = nil
+    var expiresAt: Date? = nil
 }
 
 enum WeatherKey {
@@ -314,7 +316,17 @@ enum WeatherAPI {
             guard (areas.isEmpty || !active.isEmpty), seen.insert(id).inserted else { return nil }
             let source = entry.string("Source")
             let detail = (active.first?.string("Text") ?? "")
-            return WeatherAlert(id: id, title: title, source: source, detail: [detail, source].filter { !$0.isEmpty }.joined(separator: "\n"))
+            let levels = [entry.object("Color")?.string("Name"), entry.string("AlarmLevel"), entry.string("Level")]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let red = ["red", "红", "红色", "红色预警"]
+            let orange = ["orange", "橙", "橙色", "橙色预警"]
+            let severity = levels.first { red.contains($0.lowercased()) }
+                ?? levels.first { orange.contains($0.lowercased()) }
+                ?? levels.first { ["yellow", "blue", "黄", "黄色", "黄色预警", "蓝", "蓝色", "蓝色预警"].contains($0.lowercased()) }
+            let expiresAt = active.compactMap { $0.coordinate("EpochEndTime") }
+                .filter { $0.isFinite && $0 > now }.max().map { Date(timeIntervalSince1970: $0) }
+            return WeatherAlert(id: id, title: title, source: source, detail: [detail, source].filter { !$0.isEmpty }.joined(separator: "\n"),
+                                severity: severity, expiresAt: expiresAt)
         }
     }
 

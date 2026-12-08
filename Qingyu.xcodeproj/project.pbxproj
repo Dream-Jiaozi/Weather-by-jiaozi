@@ -5,6 +5,16 @@
 	};
 	"objectVersion" = 56;
 	"objects" = {
+        "510A123F09AB87DF14FB01AD" = {
+            isa = PBXFileReference;
+            lastKnownFileType = sourcecode.swift;
+            path = LocalWeatherAlerts.swift;
+            sourceTree = "<group>";
+        };
+        "413AF1BD33C0D641B76D8EAD" = {
+            isa = PBXBuildFile;
+            fileRef = "510A123F09AB87DF14FB01AD";
+        };
 		"D3EF7DE562F9A4A34A9A0B05" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -80,7 +90,7 @@
 		"878A52FC5FF6A57D50B7B870" = {
 			"isa" = "PBXSourcesBuildPhase";
 			"buildActionMask" = 2147483647;
-			"files" = ("1DF878191E8C9CF8D4B72228", "2992A64B4B8AE123D9B54267");
+			"files" = ("1DF878191E8C9CF8D4B72228", "2992A64B4B8AE123D9B54267", "413AF1BD33C0D641B76D8EAD");
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
 		"41D311A605520FC7B8B9A980" = {
@@ -162,7 +172,7 @@
 		};
 		"163602B8783240B87952E97F" = {
 			"isa" = "PBXGroup";
-			"children" = ("D3EF7DE562F9A4A34A9A0B05", "3A6EB0790F39AC87C94F3856", "8BF729FFE074CAEE622C0292", "A4CC6BC01A927E2A78FD3BEC", "F76FA9A83577B45DB876F024");
+			"children" = ("510A123F09AB87DF14FB01AD", "D3EF7DE562F9A4A34A9A0B05", "3A6EB0790F39AC87C94F3856", "8BF729FFE074CAEE622C0292", "A4CC6BC01A927E2A78FD3BEC", "F76FA9A83577B45DB876F024");
 			"path" = "Qingyu";
 			"sourceTree" = "<group>";
 		};
@@ -228,7 +238,7 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
 				"CODE_SIGN_ENTITLEMENTS" = "$(QINGYU_PUSH_ENTITLEMENTS)";
 				"CODE_SIGN_STYLE" = "Automatic";
-				"CURRENT_PROJECT_VERSION" = "8";
+				"CURRENT_PROJECT_VERSION" = "9";
 				"GENERATE_INFOPLIST_FILE" = "YES";
 				"INFOPLIST_FILE" = "Qingyu/Info.plist";
 				"INFOPLIST_KEY_CFBundleDisplayName" = "晴屿天气";
@@ -237,7 +247,7 @@
 				"INFOPLIST_KEY_UILaunchScreen_Generation" = "YES";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation" = "YES";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
-				"MARKETING_VERSION" = "1.5";
+				"MARKETING_VERSION" = "1.3.2";
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.dreamjiaozi.qingyu";
 				"PRODUCT_NAME" = "Qingyu";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
@@ -253,7 +263,7 @@
 				"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
 				"CODE_SIGN_ENTITLEMENTS" = "$(QINGYU_PUSH_ENTITLEMENTS)";
 				"CODE_SIGN_STYLE" = "Automatic";
-				"CURRENT_PROJECT_VERSION" = "8";
+				"CURRENT_PROJECT_VERSION" = "9";
 				"GENERATE_INFOPLIST_FILE" = "YES";
 				"INFOPLIST_FILE" = "Qingyu/Info.plist";
 				"INFOPLIST_KEY_CFBundleDisplayName" = "晴屿天气";
@@ -262,7 +272,7 @@
 				"INFOPLIST_KEY_UILaunchScreen_Generation" = "YES";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation" = "YES";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
-				"MARKETING_VERSION" = "1.5";
+				"MARKETING_VERSION" = "1.3.2";
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.dreamjiaozi.qingyu";
 				"PRODUCT_NAME" = "Qingyu";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
@@ -283,11 +293,11 @@
 			"buildSettings" = {
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
 				"CODE_SIGN_STYLE" = "Automatic";
-				"CURRENT_PROJECT_VERSION" = "8";
+				"CURRENT_PROJECT_VERSION" = "9";
 				"GENERATE_INFOPLIST_FILE" = "NO";
 				"INFOPLIST_FILE" = "QingyuWidget/Info.plist";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
-				"MARKETING_VERSION" = "1.5";
+				"MARKETING_VERSION" = "1.3.2";
 				"LD_RUNPATH_SEARCH_PATHS" = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.dreamjiaozi.qingyu.widget";
 				"PRODUCT_NAME" = "QingyuWidget";
@@ -303,11 +313,11 @@
 			"buildSettings" = {
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
 				"CODE_SIGN_STYLE" = "Automatic";
-				"CURRENT_PROJECT_VERSION" = "8";
+				"CURRENT_PROJECT_VERSION" = "9";
 				"GENERATE_INFOPLIST_FILE" = "NO";
 				"INFOPLIST_FILE" = "QingyuWidget/Info.plist";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
-				"MARKETING_VERSION" = "1.5";
+				"MARKETING_VERSION" = "1.3.2";
 				"LD_RUNPATH_SEARCH_PATHS" = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.dreamjiaozi.qingyu.widget";
 				"PRODUCT_NAME" = "QingyuWidget";
