@@ -19,10 +19,10 @@
                 <NavigationViewItem x:Name="WeatherTab" Content="天气" Tag="weather">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Home"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="城市" Tag="cities">
+                <NavigationViewItem x:Name="CitiesTab" Content="城市" Tag="cities">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Find"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="设置" Tag="settings">
+                <NavigationViewItem x:Name="SettingsTab" Content="设置" Tag="settings">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Setting"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.MenuItems>

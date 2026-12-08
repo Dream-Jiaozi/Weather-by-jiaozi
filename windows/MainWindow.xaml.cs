@@ -23,6 +23,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _search;
     private bool _ready;
     private bool _locating;
+    private string LocationChoice => Path.Combine(_data, "use-location");
 
     public MainWindow()
     {
@@ -45,8 +46,19 @@ public sealed partial class MainWindow : Window
         LayoutDetails(Root.ActualWidth);
         if (Environment.GetEnvironmentVariable("QINGYU_SMOKE_FILE") is { Length: > 0 } path)
         {
-            try { File.WriteAllText(path, "WinUI tabs and weather dashboard loaded"); } catch (IOException) { }
+            Navigate("cities");
+            bool cityTab = CitiesPage.Visibility == Visibility.Visible;
+            Navigate("settings");
+            bool settingsTab = SettingsPage.Visibility == Visibility.Visible;
+            Navigate("weather");
+            try
+            {
+                if (cityTab && settingsTab && WeatherPage.Visibility == Visibility.Visible)
+                    File.WriteAllText(path, "WinUI weather, city, and settings pages loaded");
+            }
+            catch (IOException) { }
         }
+        else if (File.Exists(LocationChoice) && await Locate()) return;
         await Load();
     }
 
@@ -63,7 +75,11 @@ public sealed partial class MainWindow : Window
     private void OnNavigate(NavigationView sender, NavigationViewSelectionChangedEventArgs e)
     {
         if (e.SelectedItem is not NavigationViewItem item) return;
-        string tag = item.Tag?.ToString() ?? "weather";
+        Navigate(item.Tag?.ToString() ?? "weather");
+    }
+
+    private void Navigate(string tag)
+    {
         WeatherPage.Visibility = tag == "weather" ? Visibility.Visible : Visibility.Collapsed;
         CitiesPage.Visibility = tag == "cities" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = tag == "settings" ? Visibility.Visible : Visibility.Collapsed;
@@ -119,24 +135,26 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OnLocate(object sender, RoutedEventArgs e)
+    private async void OnLocate(object sender, RoutedEventArgs e) => await Locate();
+
+    private async Task<bool> Locate()
     {
-        if (_locating) return;
+        if (_locating) return false;
         _locating = true;
         LocateButton.IsEnabled = false;
         LocateStatus.Text = "正在获取位置…";
         try
         {
             var access = await Geolocator.RequestAccessAsync();
-            if (!_ready) return;
+            if (!_ready) return false;
             if (access != GeolocationAccessStatus.Allowed)
             {
                 LocateStatus.Text = "未开启定位。可以手动选城市，或在 Windows 隐私设置中允许桌面应用访问位置。";
-                return;
+                return false;
             }
             var locator = new Geolocator { DesiredAccuracyInMeters = 2000 };
             var point = (await locator.GetGeopositionAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(10))).Coordinate.Point.Position;
-            if (!_ready) return;
+            if (!_ready) return false;
             var lat = Math.Round(point.Latitude, 2);
             var lon = Math.Round(point.Longitude, 2);
             if (!double.IsFinite(lat) || !double.IsFinite(lon) || Math.Abs(lat) > 90 || Math.Abs(lon) > 180)
@@ -144,11 +162,13 @@ public sealed partial class MainWindow : Window
             var nearest = WeatherService.Cities.OrderBy(c => Math.Pow(c.Lat - lat, 2) + Math.Pow(c.Lon - lon, 2)).First();
             bool matches = Math.Abs(nearest.Lat - lat) < .18 && Math.Abs(nearest.Lon - lon) < .18;
             _local = new City(matches ? nearest.Name : "本地天气", matches ? nearest.Region : "", lat, lon);
+            try { Directory.CreateDirectory(_data); File.WriteAllText(LocationChoice, "on"); } catch { }
             LocateStatus.Text = "";
             Nav.SelectedItem = WeatherTab;
             await Load();
+            return true;
         }
-        catch { if (_ready) LocateStatus.Text = "没取到定位。可以直接搜索城市。"; }
+        catch { if (_ready) LocateStatus.Text = "没取到定位。可以直接搜索城市。"; return false; }
         finally { _locating = false; LocateButton.IsEnabled = true; }
     }
 
@@ -189,6 +209,7 @@ public sealed partial class MainWindow : Window
             {
                 _manual = city;
                 _local = null;
+                try { File.Delete(LocationChoice); } catch { }
                 if (city.Id is null && _key.Length == 0)
                 {
                     try
@@ -325,7 +346,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static void Put(Grid grid, UIElement element, int column)
+    private static void Put(Grid grid, FrameworkElement element, int column)
     {
         Grid.SetColumn(element, column);
         grid.Children.Add(element);
