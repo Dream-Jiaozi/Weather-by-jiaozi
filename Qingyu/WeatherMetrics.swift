@@ -1,6 +1,18 @@
 import Foundation
 import CoreFoundation
 
+enum RegularWeatherProvider: String, CaseIterable, Codable, Sendable {
+    case china, openMeteo
+
+    var name: String { self == .china ? "华风爱科 · 中国天气通" : "Open-Meteo" }
+    var website: URL { URL(string: self == .china ? "https://platform.weathercn.com/" : "https://open-meteo.com/")! }
+    var needsKey: Bool { self == .china }
+
+    func apiKey(_ chinaKey: String) -> String { needsKey ? chinaKey : "" }
+    func cacheFields(cityID: String, chinaKey: String) -> [String] { [rawValue, cityID, apiKey(chinaKey)] }
+}
+
+
 struct MetricReading<T: Codable & Sendable>: Codable, Sendable {
     let value: T
     let isOpenMeteoSupplement: Bool

@@ -3,17 +3,6 @@ import Foundation
 import FoundationNetworking
 #endif
 
-enum RegularWeatherProvider: String, CaseIterable, Codable, Sendable {
-    case china, openMeteo
-
-    var name: String { self == .china ? "华风爱科 · 中国天气通" : "Open-Meteo" }
-    var website: URL { URL(string: self == .china ? "https://platform.weathercn.com/" : "https://open-meteo.com/")! }
-    var needsKey: Bool { self == .china }
-
-    func apiKey(_ chinaKey: String) -> String { needsKey ? chinaKey : "" }
-    func cacheFields(cityID: String, chinaKey: String) -> [String] { [rawValue, cityID, apiKey(chinaKey)] }
-}
-
 enum QWeatherAttribution {
     static func isOfficial(_ host: String) -> Bool {
         let host = host.lowercased()
