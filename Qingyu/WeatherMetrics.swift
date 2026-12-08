@@ -406,5 +406,7 @@ struct WeatherPagerPresentationKey: Equatable {
     let focus: Bool
     let weatherAt: Date?
     let hourlyAt: Date?
+    let airAt: Date?
+    let warningsAt: Date?
     let focusedDetails: [String]
 }

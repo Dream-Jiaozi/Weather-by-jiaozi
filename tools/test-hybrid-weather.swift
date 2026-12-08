@@ -22,11 +22,11 @@ enum HybridTests {
         let pageID = WeatherNativeDeck.Slot.saved("a")
         let savedAt = Date(timeIntervalSince1970: 100)
         let inactive = WeatherPagerPresentationKey(slot: pageID, city: "a", provider: "openMeteo",
-            focus: false, weatherAt: savedAt, hourlyAt: savedAt, focusedDetails: [])
+            focus: false, weatherAt: savedAt, hourlyAt: savedAt, airAt: savedAt, warningsAt: savedAt, focusedDetails: [])
         let repeated = WeatherPagerPresentationKey(slot: pageID, city: "a", provider: "openMeteo",
-            focus: false, weatherAt: savedAt, hourlyAt: savedAt, focusedDetails: [])
+            focus: false, weatherAt: savedAt, hourlyAt: savedAt, airAt: savedAt, warningsAt: savedAt, focusedDetails: [])
         let settled = WeatherPagerPresentationKey(slot: pageID, city: "a", provider: "openMeteo",
-            focus: true, weatherAt: savedAt, hourlyAt: savedAt, focusedDetails: ["false"])
+            focus: true, weatherAt: savedAt, hourlyAt: savedAt, airAt: savedAt, warningsAt: savedAt, focusedDetails: ["false"])
         assert(inactive == repeated)
         assert(inactive.slot == settled.slot && inactive.hourlyAt == settled.hourlyAt && inactive != settled)
         let oldSky = WeatherBackdropPhase(theme: "rain")

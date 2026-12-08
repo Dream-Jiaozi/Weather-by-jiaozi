@@ -280,6 +280,8 @@ private struct WeatherHome: View {
     @State private var nativePageCache: [String: ModuleSnapshot<Forecast>] = [:]
     @State private var nativeHourCache: [String: ModuleSnapshot<HourlyWeatherReport>] = [:]
     @State private var selectedHoursAt: Date?
+    @State private var nativeAirCache: [String: ModuleSnapshot<AirQualityCN>] = [:]
+    @State private var nativeWarningCache: [String: ModuleSnapshot<QWeatherWarningBatch>] = [:]
     @State private var requestedPage: WeatherNativeDeck.Slot?
     @State private var backgroundTheme = WeatherBackdropPhase()
     @State private var pagerMoving = false
@@ -360,10 +362,7 @@ private struct WeatherHome: View {
         var id: String { rawValue }
     }
 
-    private var warningScope: String? {
-        guard let qWeather, let pair = QWeatherConfig.coordinates(lat: city.lat, lon: city.lon) else { return nil }
-        return HybridStores.cacheKey([city.name, city.region, pair, qWeather.host, qWeather.key])
-    }
+    private var warningScope: String? { secondaryWeatherScope(city) }
 
     private var activeAlerts: [WeatherAlert] {
         guard let warningScope, warningScope == alertRecordScope else { return [] }
@@ -377,9 +376,11 @@ private struct WeatherHome: View {
     private var weatherKey: String { provider.apiKey(key) }
     private var needsWeatherKey: Bool { provider.needsKey && key.isEmpty }
 
-    private var airScope: String? {
-        guard let qWeather, let pair = QWeatherConfig.coordinates(lat: city.lat, lon: city.lon) else { return nil }
-        return HybridStores.cacheKey([city.name, city.region, pair, qWeather.host, qWeather.key])
+    private var airScope: String? { secondaryWeatherScope(city) }
+
+    private func secondaryWeatherScope(_ target: City) -> String? {
+        guard let qWeather, let pair = QWeatherConfig.coordinates(lat: target.lat, lon: target.lon) else { return nil }
+        return HybridStores.cacheKey([target.name, target.region, pair, qWeather.host, qWeather.key])
     }
 
     private var selectedAir: ModuleSnapshot<AirQualityCN>? {
@@ -406,7 +407,7 @@ private struct WeatherHome: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .preferredColorScheme(.dark)
-            .task(id: nativeCacheKeys) { await refreshNativePageCache() }
+            .task(id: nativeForecastAndSecondaryKeys) { await refreshNativePageCache() }
             .safeAreaInset(edge: .bottom, spacing: 0) { dashboardDock }
             .background {
                 StableWeatherBackdrop(theme: backgroundTheme.theme, reduceMotion: reduceMotion,
@@ -511,6 +512,10 @@ private struct WeatherHome: View {
         let pageCity = nativePageCity(slot) ?? (focused ? city : nil)
         let pageReport = focused ? forecast : pageCity.flatMap(nativePageSample)?.value
         let pageHours = focused ? hourlyPreview : pageCity.flatMap(nativeHoursSample)?.value
+        let pageAir = focused ? selectedAir : pageCity.flatMap(nativeAirSample)
+        let warningSample = pageCity.flatMap(nativeWarningSample)
+        let pageAlerts = focused ? activeAlerts : (warningSample?.value.alerts ?? []).filter { $0.expiresAt.map { $0 > .now } ?? true }
+        let pageWarningTime = focused ? activeWarningTime : warningSample?.fetchedAt
         let pageRawName = pageCity?.name ?? "当前位置"
         let pageUsesLocation = slot == .location
         return ScrollView {
@@ -555,9 +560,9 @@ private struct WeatherHome: View {
                     }
 
                     if let forecast = pageReport {
-                        WeatherDashboard(report: forecast, alerts: focused ? activeAlerts : [], warningFetchedAt: focused ? activeWarningTime : nil,
-                                         warningStale: focused && warningsError != nil, hourly: pageHours,
-                                         forecastLoading: !focused || detailRefreshing, air: focused ? selectedAir : nil, airNote: focused ? airReadout : nil,
+                        WeatherDashboard(report: forecast, alerts: pageAlerts, warningFetchedAt: pageWarningTime,
+                                         warningStale: (pageWarningTime.map { Date.now.timeIntervalSince($0) >= HybridStores.warningTTL } ?? false) || (focused && warningsError != nil), hourly: pageHours,
+                                         forecastLoading: !focused || detailRefreshing, air: pageAir, airNote: focused ? airReadout : nil,
                                          openAlerts: { sheet = .warnings }, openHourly: showHourly,
                                          openMetrics: openMetric)
                     } else {
@@ -574,8 +579,8 @@ private struct WeatherHome: View {
                         } else {
                             hourlyButton
                         }
-                        CompactWarningCard(alerts: focused ? activeAlerts : [], fetchedAt: focused ? activeWarningTime : nil, stale: focused && warningsError != nil) { sheet = .warnings }
-                        QWeatherAirCard(sample: focused ? selectedAir : nil, note: focused ? airReadout : nil) { openMetric(.air) }
+                        CompactWarningCard(alerts: pageAlerts, fetchedAt: pageWarningTime, stale: (pageWarningTime.map { Date.now.timeIntervalSince($0) >= HybridStores.warningTTL } ?? false) || (focused && warningsError != nil)) { sheet = .warnings }
+                        QWeatherAirCard(sample: pageAir, note: focused ? airReadout : nil) { openMetric(.air) }
                         Button { openMetric(.sky) } label: {
                             Label("查看日出日落与月相 · 本机估算", systemImage: "sun.horizon")
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
@@ -676,8 +681,25 @@ private struct WeatherHome: View {
         return sample
     }
 
+    private var nativeSecondaryKeys: [String] {
+        nativeDeck.slots.compactMap(nativePageCity).compactMap(secondaryWeatherScope)
+    }
+
+    private var nativeForecastAndSecondaryKeys: [[String]] { [nativeCacheKeys, nativeSecondaryKeys] }
+
+    private func nativeAirSample(_ city: City) -> ModuleSnapshot<AirQualityCN>? {
+        secondaryWeatherScope(city).flatMap { nativeAirCache[$0] }
+    }
+
+    private func nativeWarningSample(_ city: City) -> ModuleSnapshot<QWeatherWarningBatch>? {
+        guard let key = secondaryWeatherScope(city), let snapshot = nativeWarningCache[key],
+              snapshot.fresh(at: .now, ttl: 2 * 3600) else { return nil }
+        return snapshot
+    }
+
     @MainActor private func refreshNativePageCache() async {
         let keys = Set(nativeCacheKeys)
+        let secondaryKeys = Set(nativeSecondaryKeys)
         var next = nativePageCache.filter { keys.contains($0.key) }
         var nextHours = nativeHourCache.filter { keys.contains($0.key) }
         for cacheKey in keys {
@@ -686,7 +708,23 @@ private struct WeatherHome: View {
             if let cached = await cachedForecast { next[cacheKey] = cached }
             if let cached = await cachedHours { nextHours[cacheKey] = cached }
         }
-        guard !Task.isCancelled, keys == Set(nativeCacheKeys) else { return }
+        var nextAir = nativeAirCache.filter { secondaryKeys.contains($0.key) }
+        var nextWarnings = nativeWarningCache.filter { secondaryKeys.contains($0.key) }
+        for cacheKey in secondaryKeys {
+            async let cachedAir = HybridStores.air.read(cacheKey)
+            async let cachedWarnings = HybridStores.alerts.read(cacheKey, maxAge: 2 * 3600)
+            if let cached = await cachedAir { nextAir[cacheKey] = cached }
+            if let cached = await cachedWarnings { nextWarnings[cacheKey] = cached }
+        }
+        guard !Task.isCancelled, keys == Set(nativeCacheKeys), secondaryKeys == Set(nativeSecondaryKeys) else { return }
+        for (key, value) in nativeAirCache where secondaryKeys.contains(key) {
+            if nextAir[key].map({ $0.fetchedAt < value.fetchedAt }) ?? true { nextAir[key] = value }
+        }
+        for (key, value) in nativeWarningCache where secondaryKeys.contains(key) {
+            if nextWarnings[key].map({ $0.fetchedAt < value.fetchedAt }) ?? true { nextWarnings[key] = value }
+        }
+        nativeAirCache = nextAir
+        nativeWarningCache = nextWarnings
         for (key, value) in nativePageCache where keys.contains(key) {
             if next[key].map({ $0.fetchedAt < value.fetchedAt }) ?? true { next[key] = value }
         }
@@ -712,12 +750,12 @@ private struct WeatherHome: View {
              provider: provider.rawValue, focus: focused,
              weatherAt: focused ? forecastFetchedAt : forecastAt,
              hourlyAt: focused ? selectedHoursAt : hoursAt,
+             airAt: focused ? selectedAir?.fetchedAt : pageCity.flatMap(nativeAirSample)?.fetchedAt,
+             warningsAt: focused ? activeWarningTime : pageCity.flatMap(nativeWarningSample)?.fetchedAt,
              focusedDetails: focused ? [
                 airReadout ?? "", failure ?? "", warningsError ?? "", String(loading),
                 String(detailRefreshing), String(needsWeatherKey), positioning.status, String(compactHero),
-                String(scenePhase == .active), String(sheet == nil), String(reduceMotion),
-                activeWarningTime?.timeIntervalSince1970.description ?? "",
-                selectedAir?.fetchedAt.timeIntervalSince1970.description ?? ""
+                String(scenePhase == .active), String(sheet == nil), String(reduceMotion)
              ] : [])
         return WeatherPagerContent(key: presentation) { AnyView(unifiedWeatherPage(slot)) }
     }
@@ -766,6 +804,18 @@ private struct WeatherHome: View {
             savedCity = next
             SavedCity.save(next)
         }
+        if let scope = airScope {
+            airRecordScope = scope
+            airRecord = nativeAirCache[scope]
+        }
+        if let scope = warningScope {
+            alertRecordScope = scope
+            let batch = nativeWarningSample(city)
+            alerts = batch?.value.alerts
+            warningsFetchedAt = batch?.fetchedAt
+            warningCredits = batch?.value.attributions ?? []
+        }
+        airError = nil; warningsError = nil
         let hours = nativeHoursSample(city)
         hourlyPreview = hours?.value
         selectedHoursAt = hours?.fetchedAt
@@ -1014,7 +1064,7 @@ private struct WeatherHome: View {
         airFlight?.cancel()
         let token = UUID()
         airToken = token; airFlightScope = scope
-        if airRecordScope != scope { airRecord = nil }
+        if airRecordScope != scope { airRecord = nativeAirCache[scope] }
         airRecordScope = scope; airError = nil
         let task = Task { @MainActor in
             defer {
@@ -1024,8 +1074,11 @@ private struct WeatherHome: View {
             }
             let cached = await HybridStores.air.read(scope)
             guard !Task.isCancelled, airToken == token, airScope == scope else { return }
-            airRecord = cached
-            if cached?.fresh(at: .now, ttl: HybridStores.airTTL) == true { return }
+            if let cached, airRecord.map({ $0.fetchedAt <= cached.fetchedAt }) ?? true {
+                airRecord = cached
+                if nativeSecondaryKeys.contains(scope) { nativeAirCache[scope] = cached }
+            }
+            if airRecord?.fresh(at: .now, ttl: HybridStores.airTTL) == true { return }
             airLoading = true
             do {
                 let value = try await QWeatherAir.fetch(config: config, lat: selected.lat, lon: selected.lon)
@@ -1033,6 +1086,7 @@ private struct WeatherHome: View {
                 let stored = await HybridStores.air.write(scope, value: value)
                 guard airToken == token, airScope == scope else { return }
                 airRecord = stored; airError = nil
+                if nativeSecondaryKeys.contains(scope) { nativeAirCache[scope] = stored }
                 rescheduleBriefs()
             } catch {
                 guard !Task.isCancelled, airToken == token, airScope == scope else { return }
@@ -1055,7 +1109,12 @@ private struct WeatherHome: View {
         warningFlight?.cancel()
         let token = UUID()
         warningToken = token; warningFlightScope = scope
-        if alertRecordScope != scope { alerts = nil; warningsFetchedAt = nil; warningCredits = [] }
+        if alertRecordScope != scope {
+            let batch = nativeWarningSample(city)
+            alerts = batch?.value.alerts
+            warningsFetchedAt = batch?.fetchedAt
+            warningCredits = batch?.value.attributions ?? []
+        }
         alertRecordScope = scope; warningsError = nil
         let task = Task { @MainActor in
             defer {
@@ -1064,16 +1123,21 @@ private struct WeatherHome: View {
             func applies() -> Bool { !Task.isCancelled && warningToken == token && warningScope == scope }
             let cached = await HybridStores.alerts.read(scope, maxAge: 2 * 3600)
             guard applies() else { return }
-            alerts = cached?.value.alerts; warningsFetchedAt = cached?.fetchedAt
-            warningCredits = cached?.value.attributions ?? []
-            if cached?.fresh(at: .now, ttl: HybridStores.warningTTL) == true { return }
+            if let cached, warningsFetchedAt.map({ $0 <= cached.fetchedAt }) ?? true {
+                alerts = cached.value.alerts; warningsFetchedAt = cached.fetchedAt
+                warningCredits = cached.value.attributions
+                if nativeSecondaryKeys.contains(scope) { nativeWarningCache[scope] = cached }
+            }
+            if nativeWarningCache[scope]?.fresh(at: .now, ttl: HybridStores.warningTTL) == true
+                || cached?.fresh(at: .now, ttl: HybridStores.warningTTL) == true { return }
             do {
                 let next = try await QWeatherAir.fetchWarnings(config: config, lat: selected.lat, lon: selected.lon)
                 guard applies() else { return }
                 let now = Date.now
                 alerts = next.alerts; warningsFetchedAt = now; warningsError = nil; warningCredits = next.attributions
-                _ = await HybridStores.alerts.write(scope, value: next, now: now)
+                let stored = await HybridStores.alerts.write(scope, value: next, now: now)
                 if applies() {
+                    if nativeSecondaryKeys.contains(scope) { nativeWarningCache[scope] = stored }
                     await LocalWeatherAlerts.deliver(next.alerts.map(\.localCandidate), cityName: selected.name)
                 }
             } catch {
@@ -1401,31 +1465,46 @@ private struct StableWeatherBackdrop<Backdrop: View>: View {
     @State private var base: String?
     @State private var incoming: String?
     @State private var opacity = 0.0
+    @State private var incarnation = 0
 
     var body: some View {
         ZStack {
             render(base ?? theme)
-            if let incoming { render(incoming).opacity(opacity) }
+            // Keep the upper layer mounted so only its alpha needs to animate.
+            render(incoming ?? base ?? theme).opacity(opacity)
         }
-        .task(id: theme) {
-            if base == nil || reduceMotion {
-                base = theme; incoming = nil; opacity = 0
-                return
+        .onChange(of: theme, initial: true) { _, target in transition(to: target) }
+    }
+
+    private func transition(to target: String) {
+        incarnation += 1
+        let own = incarnation
+        if base == nil || reduceMotion {
+            base = target; incoming = nil; opacity = 0
+            return
+        }
+        if target == base {
+            withAnimation(.easeInOut(duration: 0.34), completionCriteria: .logicallyComplete) {
+                opacity = 0
+            } completion: {
+                guard incarnation == own else { return }
+                incoming = nil
             }
-            guard base != theme else { incoming = nil; opacity = 0; return }
-            // The old gradient stays fully opaque. Only the incoming overlay animates,
-            // and the animation transaction is scoped to this background view.
-            incoming = theme
+            return
+        }
+        if let incoming, incoming != target {
+            base = incoming
             opacity = 0
-            try? await Task.sleep(for: .milliseconds(17))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.34)) { opacity = 1 }
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
+        }
+        incoming = target
+        withAnimation(.easeInOut(duration: 0.34), completionCriteria: .logicallyComplete) {
+            opacity = 1
+        } completion: {
+            guard incarnation == own else { return }
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                base = theme; incoming = nil; opacity = 0
+                base = target; incoming = nil; opacity = 0
             }
         }
     }
