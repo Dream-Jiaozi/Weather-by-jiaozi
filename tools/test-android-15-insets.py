@@ -1,4 +1,4 @@
-"""Check the actual clip viewport on an Android 15 emulator in both nav modes."""
+"""Check Android 15 immersive gestures and protected three-button scrolling."""
 import re
 import subprocess
 import time
@@ -46,8 +46,18 @@ for navigation in ('gestural', 'threebutton'):
     adb('shell', 'am', 'force-stop', PKG)
     adb('shell', 'am', 'start', '-W', '-n', f'{PKG}/.MainActivity')
     x, y, r, b = viewport()
-    assert r > x and b > y and b <= height - safe_pixels + 2, (navigation, b, height, safe_pixels)
-    adb('shell', 'input', 'swipe', str(width // 2), str(b - 50), str(width // 2), str(y + 50), '450')
-    x, y, r, b = viewport()
-    assert b <= height - safe_pixels + 2, (navigation, b, height, safe_pixels)
-    print(f'PASS Android 15 {navigation}, including scroll: viewport ends {height - b}px above display edge')
+    assert r > x and b > y
+    if navigation == 'gestural':
+        assert b >= height - 2, ("gesture viewport should extend behind the bar", b, height)
+    else:
+        assert b <= height - safe_pixels + 2, ("three-button controls must stay clear", b, height)
+    for _ in range(5):
+        adb('shell', 'input', 'swipe', str(width // 2), str(b - safe_pixels - 30), str(y + 55), '290')
+    time.sleep(1.5)
+    adb('shell', 'uiautomator', 'dump', '/sdcard/qingyu-a15.xml')
+    tree = ET.fromstring(adb('shell', 'cat', '/sdcard/qingyu-a15.xml'))
+    footer = next((n for n in tree.iter('node') if n.get('package') == PKG and n.get('text', '').startswith('数据：')), None)
+    assert footer is not None, 'weather list footer must remain reachable after scrolling'
+    foot = tuple(map(int, re.findall(r'\d+', footer.attrib['bounds'])))
+    assert foot[-1] <= height - safe_pixels + 2, (navigation, foot, height, safe_pixels)
+    print(f'PASS Android 15 {navigation}: {'"'"'edge-to-edge viewport'"'"' if navigation == '"'"'gestural'"'"' else '"'"'safe viewport'"'"'}, reachable footer clear of controls')

@@ -33,12 +33,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
@@ -142,7 +147,19 @@ private fun WeatherScreen(activity: ComponentActivity) {
         catch (e:Exception) { if (generation.get()==ticket) error=presentError(e) }
         finally { if (generation.get()==ticket) busy=false }
     }
-    Scaffold(contentWindowInsets = WindowInsets.safeDrawing, topBar={
+    val scheme = MaterialTheme.colorScheme
+    val tint = when (forecast?.current?.icon) {
+        "night" -> scheme.tertiaryContainer
+        "rain", "storm", "fog" -> scheme.secondaryContainer
+        else -> scheme.primaryContainer
+    }
+    val sky = Brush.verticalGradient(listOf(
+        lerp(scheme.background, tint, .34f),
+        lerp(scheme.background, tint, .12f),
+        lerp(scheme.background, tint, .25f)
+    ))
+    Box(Modifier.fillMaxSize().background(sky)) {
+    Scaffold(containerColor = Color.Transparent, contentWindowInsets = WindowInsets.safeDrawing, topBar={
         Column(Modifier.fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(start=20.dp,end=16.dp,top=8.dp,bottom=4.dp)) {
@@ -184,19 +201,35 @@ private fun WeatherScreen(activity: ComponentActivity) {
         val gestureFloor = if (Build.VERSION.SDK_INT >= 29 && !sideNavigation) 28.dp else 0.dp
         val bottomClearance = maxOf(inset.calculateBottomPadding(), nav.calculateBottomPadding(),
             gestures.calculateBottomPadding(), taps.calculateBottomPadding(), gestureFloor)
-        val background = MaterialTheme.colorScheme.background
+        val immersive = Build.VERSION.SDK_INT >= 29 && !sideNavigation && taps.calculateBottomPadding() < 32.dp
         val listState = rememberLazyListState()
+        val fadeMask = if (immersive && bottomClearance > 0.dp) {
+            Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithCache {
+                    // Fade the list itself, not a solid slab over the app.
+                    // The sky stays continuous behind the transparent gesture bar.
+                    val bottomPx = bottomClearance.toPx()
+                    val endY = (size.height - bottomPx * .58f).coerceAtLeast(1f)
+                    val startY = (size.height - bottomPx - 22.dp.toPx()).coerceIn(0f, endY - 1f)
+                    val fade = Brush.verticalGradient(listOf(Color.White, Color.Transparent),
+                        startY = startY, endY = endY)
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(fade, blendMode = BlendMode.DstIn)
+                    }
+                }
+        } else Modifier
         Box(Modifier.fillMaxSize().padding(
             start = maxOf(inset.calculateStartPadding(direction), nav.calculateStartPadding(direction)),
             top = inset.calculateTopPadding(),
             end = maxOf(inset.calculateEndPadding(direction), nav.calculateEndPadding(direction)),
-            bottom = bottomClearance
+            bottom = if (immersive) 0.dp else bottomClearance
         ).clipToBounds().consumeWindowInsets(inset)) {
-        // The scroll viewport stops above the system bar, even during a drag.
         PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,modifier=Modifier.fillMaxSize()) {
         LazyColumn(state=listState,
-            contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,bottom=14.dp),
-            modifier=Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("qingyu-weather-viewport"),
+            contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,
+                bottom=if (immersive) bottomClearance + 26.dp else 14.dp),
+            modifier=Modifier.fillMaxSize().then(fadeMask).semantics { testTagsAsResourceId = true }.testTag("qingyu-weather-viewport"),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             item {
                 if(useLocation && locatedCity == null) {
@@ -250,12 +283,8 @@ private fun WeatherScreen(activity: ComponentActivity) {
             }
         }
         }
-        if (listState.canScrollForward) {
-            // Fade inside the safe viewport; the system bar itself has a solid backdrop.
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp)
-                .background(Brush.verticalGradient(listOf(background.copy(alpha=0f),background))))
         }
-        }
+    }
     }
     if(page=="city") CityDialog(config,onDismiss={page=""},onLocation={
         useLocation=true
