@@ -26,6 +26,9 @@ private struct WeatherHome: View {
     @State private var failure: String?
     @State private var loading = true
     @State private var revision = 0
+    @State private var flight: Task<Void, Never>?
+    @State private var flightTarget: LoadID?
+    @State private var flightToken: UUID?
     @State private var sheet: Panel?
 
     enum Panel: String, Identifiable {
@@ -82,13 +85,7 @@ private struct WeatherHome: View {
                             Label("数据：\(forecast?.source ?? (key.isEmpty ? "Open-Meteo" : "华风爱科"))", systemImage: "arrow.up.right")
                                 .font(.footnote).foregroundStyle(.white.opacity(0.86))
                         }
-                        Spacer()
-                        Button { if usesLocation { positioning.refresh(force: true) }; revision += 1 } label: {
-                            Label("刷新", systemImage: "arrow.clockwise").font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 12).padding(.vertical, 8).liquidControl()
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(loading)
+
                     }
                     .padding(.horizontal, 4)
                 }
@@ -97,6 +94,8 @@ private struct WeatherHome: View {
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
+            .scrollBounceBehavior(.always)
+            .refreshable { await reload() }
             .background(backdrop.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -104,15 +103,17 @@ private struct WeatherHome: View {
             .preferredColorScheme(.dark)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { sheet = .cities } label: { Label("城市",systemImage:"magnifyingglass") }
-                        .accessibilityLabel("切换城市")
+                    Button { sheet = .cities } label: { Label("搜索",systemImage:"magnifyingglass") }
+                        .accessibilityLabel("搜索城市")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button { sheet = .sources } label: { Label("天气数据源", systemImage: "slider.horizontal.3") }
+                        Button { Task { await reload() } } label: { Label("刷新天气", systemImage: "arrow.clockwise") }
+                            .disabled(loading)
+                        Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
                         Button { sheet = .alerts } label: { Label("预警推送", systemImage: "bell") }
-                    } label: { Label("设置", systemImage: "ellipsis.circle") }
-                    .accessibilityLabel("设置")
+                    } label: { Label("更多", systemImage: "ellipsis.circle") }
+                    .accessibilityLabel("更多")
                 }
             }
             .sheet(item: $sheet) { item in
@@ -129,6 +130,7 @@ private struct WeatherHome: View {
                     }
                 case .sources:
                     SourcePicker(key: key) { next in
+                        guard next != key else { return }
                         if next.isEmpty != key.isEmpty {
                             savedCity = key.isEmpty
                                 ? City(name: savedCity.name, region: savedCity.region, lat: savedCity.lat, lon: savedCity.lon)
@@ -215,30 +217,52 @@ private struct WeatherHome: View {
     @MainActor private func reload() async {
         let selected = city
         let selectedKey = key
-        if reportCity != selected || reportKey != selectedKey {
+        let target = LoadID(selected, selectedKey, revision)
+        if let flight, flightTarget == target {
+            await flight.value
+            return
+        }
+
+        flight?.cancel()
+        let token = UUID()
+        flightToken = token
+        flightTarget = target
+        if reportCity.map({ LoadID($0, reportKey ?? "", 0) }) != LoadID(selected, selectedKey, 0) {
             forecast = nil
             alerts = nil
             alertQuery = nil
         }
         loading = true
         failure = nil
-        do {
-            let report = try await WeatherAPI.load(selected, key: selectedKey)
-            try Task.checkCancellation()
-            forecast = report
-            reportCity = selected
-            reportKey = selectedKey
-            alertQuery = report.locationKey
-            loading = false
-            if let id = report.locationKey {
-                let fresh = try? await WeatherAPI.loadAlerts(id, key: selectedKey)
-                if !Task.isCancelled { alerts = fresh }
+
+        let request = Task { @MainActor in
+            defer {
+                if flightToken == token {
+                    flight = nil
+                    flightToken = nil
+                    flightTarget = nil
+                    loading = false
+                }
             }
-        } catch {
-            guard !Task.isCancelled else { return }
-            failure = message(error)
-            loading = false
+            do {
+                let report = try await WeatherAPI.load(selected, key: selectedKey)
+                try Task.checkCancellation()
+                guard flightToken == token, LoadID(city, key, revision) == target else { return }
+                forecast = report
+                reportCity = selected
+                reportKey = selectedKey
+                alertQuery = report.locationKey
+                if let id = report.locationKey {
+                    let fresh = try? await WeatherAPI.loadAlerts(id, key: selectedKey)
+                    if !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target { alerts = fresh }
+                }
+            } catch {
+                guard !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target else { return }
+                failure = message(error)
+            }
         }
+        flight = request
+        await request.value
     }
 
     private func hero(_ report: Forecast) -> some View {

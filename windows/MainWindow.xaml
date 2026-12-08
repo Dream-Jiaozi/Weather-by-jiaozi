@@ -5,12 +5,34 @@
     <Grid x:Name="Root" Background="#101B2F" RequestedTheme="Dark" Loaded="OnLoaded">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <Grid x:Name="BrandBar" Padding="26,16,26,8" ColumnSpacing="16">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel Spacing="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="SearchButton" Click="OnOpenSearch" AutomationProperties.Name="搜索城市"
+                    ToolTipService.ToolTip="搜索城市" VerticalAlignment="Center">
+                <SymbolIcon Symbol="Find"/>
+            </Button>
+            <StackPanel Grid.Column="1" Spacing="3">
                 <TextBlock Text="晴屿天气" FontSize="23" FontWeight="SemiBold" Foreground="#F4F8FF"/>
                 <TextBlock Text="QINGYU WEATHER  /  WINDOWS" FontSize="11" CharacterSpacing="140" Foreground="#A9C2E6"/>
             </StackPanel>
-            <Button Grid.Column="1" x:Name="RefreshButton" Content="刷新天气" Click="OnRefresh" VerticalAlignment="Center"/>
+            <Button Grid.Column="2" x:Name="MoreButton" AutomationProperties.Name="更多"
+                    ToolTipService.ToolTip="更多" VerticalAlignment="Center">
+                <SymbolIcon Symbol="More"/>
+                <Button.Flyout>
+                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                        <MenuFlyoutItem x:Name="RefreshMenuItem" Text="刷新天气" Click="OnRefresh">
+                            <MenuFlyoutItem.Icon><SymbolIcon Symbol="Refresh"/></MenuFlyoutItem.Icon>
+                            <MenuFlyoutItem.KeyboardAccelerators>
+                                <KeyboardAccelerator Key="F5"/>
+                            </MenuFlyoutItem.KeyboardAccelerators>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem x:Name="SourceMenuItem" Text="数据源" Click="OnOpenSource">
+                            <MenuFlyoutItem.Icon><SymbolIcon Symbol="Setting"/></MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </Button.Flyout>
+            </Button>
         </Grid>
         <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Top" IsBackButtonVisible="Collapsed"
                         IsSettingsVisible="False" IsPaneToggleButtonVisible="False"
@@ -22,14 +44,14 @@
                 <NavigationViewItem x:Name="CitiesTab" Content="城市" Tag="cities">
                     <NavigationViewItem.Icon><SymbolIcon Symbol="Find"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="SettingsTab" Content="设置" Tag="settings">
-                    <NavigationViewItem.Icon><SymbolIcon Symbol="Setting"/></NavigationViewItem.Icon>
-                </NavigationViewItem>
             </NavigationView.MenuItems>
             <Grid>
-                <ScrollViewer x:Name="WeatherPage" VerticalScrollBarVisibility="Auto">
+                <RefreshContainer x:Name="WeatherPage" PullDirection="TopToBottom" RefreshRequested="OnPullRefresh">
+                <ScrollViewer x:Name="WeatherScroll" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled">
                     <StackPanel MaxWidth="1070" Padding="24,16,24,32" Spacing="15">
-                        <Border x:Name="Hero" Background="#2A568D" CornerRadius="28" Padding="28,21">
+                        <Border x:Name="Hero" Background="#2A568D" CornerRadius="28" Padding="28,21"
+                                PointerPressed="OnMousePullStart" PointerMoved="OnMousePullMove" PointerReleased="OnMousePullEnd"
+                                PointerCanceled="OnMousePullCanceled" PointerCaptureLost="OnMousePullCanceled">
                             <Grid MinHeight="180">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center">
@@ -44,6 +66,8 @@
                                            VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                             </Grid>
                         </Border>
+                        <TextBlock x:Name="PullHint" Text="从顶部下拉刷新" Foreground="#A9C2E6" FontSize="12"
+                                   AutomationProperties.AccessibilityView="Raw"/>
                         <ProgressBar x:Name="Loading" IsIndeterminate="True" Height="3"/>
                         <InfoBar x:Name="WeatherError" IsOpen="False" IsClosable="False" Severity="Warning"/>
                         <StackPanel x:Name="AlertCards" Spacing="8"/>
@@ -56,6 +80,7 @@
                         <TextBlock x:Name="Credits" Text="数据：Open-Meteo" Foreground="#A9C2E6" FontSize="12" TextWrapping="Wrap"/>
                     </StackPanel>
                 </ScrollViewer>
+                </RefreshContainer>
                 <ScrollViewer x:Name="CitiesPage" Visibility="Collapsed">
                     <StackPanel MaxWidth="760" Padding="24,20,24,30" Spacing="14">
                         <TextBlock Text="切换城市" FontSize="27" FontWeight="SemiBold"/>

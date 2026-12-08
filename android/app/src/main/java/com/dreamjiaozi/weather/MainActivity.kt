@@ -20,6 +20,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -59,6 +65,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WeatherScreen(activity: ComponentActivity) {
     val context=LocalContext.current
@@ -99,38 +106,67 @@ private fun WeatherScreen(activity: ComponentActivity) {
     var forecast by remember { mutableStateOf<Forecast?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(true) }
+    var moreOpen by remember { mutableStateOf(false) }
+    val generation = remember { java.util.concurrent.atomic.AtomicLong() }
+    val requestRefresh: () -> Unit = {
+        if (!busy) {
+            busy = true
+            refresh++
+        }
+    }
     var alerts by remember { mutableStateOf<List<WeatherAlert>>(emptyList()) }
     var lastTarget by remember { mutableStateOf<Pair<City,Config>?>(null) }
     LaunchedEffect(city,config,refresh) {
+        val ticket = generation.incrementAndGet()
         busy=true
         error=null
         val target = city to config
         if(lastTarget != target) { forecast=null; alerts=emptyList() }
         try {
             val fresh=WeatherApi.load(city,config)
+            coroutineContext.ensureActive()
             forecast=fresh
             lastTarget=target
-            busy=false
-            alerts=fresh.locationKey?.let { WeatherApi.alerts(it,config) }.orEmpty()
+            val newAlerts=fresh.locationKey?.let { WeatherApi.alerts(it,config) }.orEmpty()
+            coroutineContext.ensureActive()
+            alerts=newAlerts
         }
         catch (e:CancellationException) { throw e }
-        catch (e:Exception) { error=presentError(e) }
-        finally { busy=false }
+        catch (e:Exception) { if (generation.get()==ticket) error=presentError(e) }
+        finally { if (generation.get()==ticket) busy=false }
     }
     Scaffold(topBar={
         Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start=20.dp,end=16.dp,top=8.dp,bottom=4.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
+                IconButton(onClick={page="city"}, modifier=Modifier.semantics { contentDescription="搜索城市" }) {
+                    val ink=MaterialTheme.colorScheme.onSurface
+                    Canvas(Modifier.size(23.dp)) {
+                        drawCircle(ink,size.width*.26f,Offset(size.width*.41f,size.height*.41f),style=Stroke(width=2.dp.toPx()))
+                        drawLine(ink,Offset(size.width*.60f,size.height*.60f),Offset(size.width*.86f,size.height*.86f),strokeWidth=2.dp.toPx(),cap=StrokeCap.Round)
+                    }
+                }
+                Column(Modifier.weight(1f).padding(start=4.dp)) {
                     Text("晴屿天气",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
                     Text("中国城市天气",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TextButton(onClick={page="city"}){ Text("城市") }
-                TextButton(onClick={page="settings"}){ Text("数据源") }
+                Box {
+                    IconButton(onClick={moreOpen=true},modifier=Modifier.semantics { contentDescription="更多" }) {
+                        val ink=MaterialTheme.colorScheme.onSurface
+                        Canvas(Modifier.size(24.dp)) {
+                            listOf(.24f,.5f,.76f).forEach { f -> drawCircle(ink,2.dp.toPx(),Offset(size.width*.5f,size.height*f)) }
+                        }
+                    }
+                    DropdownMenu(expanded=moreOpen,onDismissRequest={moreOpen=false}) {
+                        DropdownMenuItem(text={Text("刷新天气")},enabled=!busy,onClick={moreOpen=false; requestRefresh()})
+                        DropdownMenuItem(text={Text("数据源")},onClick={moreOpen=false; page="settings"})
+                    }
+                }
             }
         }
     }) { inset ->
+        PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,modifier=Modifier.fillMaxSize().padding(inset)) {
         LazyColumn(contentPadding=PaddingValues(horizontal=18.dp,vertical=12.dp),
-            modifier=Modifier.fillMaxSize().padding(inset),
+            modifier=Modifier.fillMaxSize(),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             item {
                 if(useLocation && locatedCity == null) {
@@ -142,14 +178,13 @@ private fun WeatherScreen(activity: ComponentActivity) {
                 Text(title, style=MaterialTheme.typography.labelLarge,
                     color=MaterialTheme.colorScheme.primary, modifier=Modifier.padding(start=4.dp))
             }
-            if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp)) }
             error?.let { message -> item {
                 Card(colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.errorContainer)) {
                     Column(Modifier.padding(16.dp)) {
                         Text(if (forecast==null) "暂时没取到天气" else "刷新失败 · 仍显示上次数据",
                             style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
                         Text(message,style=MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick={refresh++},enabled=!busy){Text("重试")}
+                        TextButton(onClick=requestRefresh,enabled=!busy){Text("重试")}
                     }
                 }
             } }
@@ -181,9 +216,9 @@ private fun WeatherScreen(activity: ComponentActivity) {
                     Text("数据：$label",modifier=Modifier.weight(1f).clickable {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                     }.padding(vertical=10.dp),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
-                    OutlinedButton(onClick={refresh++},enabled=!busy){ Text("刷新") }
                 }
             }
+        }
         }
     }
     if(page=="city") CityDialog(config,onDismiss={page=""},onLocation={

@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Devices.Geolocation;
 using Windows.Graphics;
@@ -23,6 +25,9 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _search;
     private bool _ready;
     private bool _locating;
+    private uint? _mousePullId;
+    private Windows.Foundation.Point _mouseOrigin;
+    private const double MousePullThreshold = 72;
     private string LocationChoice => Path.Combine(_data, "use-location");
 
     public MainWindow()
@@ -53,8 +58,10 @@ public sealed partial class MainWindow : Window
             Navigate("weather");
             try
             {
-                if (cityTab && settingsTab && WeatherPage.Visibility == Visibility.Visible)
-                    File.WriteAllText(path, "WinUI weather, city, and settings pages loaded");
+                if (cityTab && settingsTab && WeatherPage.Visibility == Visibility.Visible &&
+                    RefreshMenuItem.Text == "刷新天气" && SourceMenuItem.Text == "数据源" &&
+                    ValidPull(74, 8) && !ValidPull(50, 3) && !ValidPull(80, 60))
+                    File.WriteAllText(path, "WinUI weather, city, settings, refresh menu and drag threshold verified");
             }
             catch (IOException) { }
         }
@@ -85,7 +92,76 @@ public sealed partial class MainWindow : Window
         SettingsPage.Visibility = tag == "settings" ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void OnRefresh(object sender, RoutedEventArgs e) => await Load();
+    private void OnOpenSearch(object sender, RoutedEventArgs e)
+    {
+        Nav.SelectedItem = CitiesTab;
+        Navigate("cities");
+        CitySearch.Focus(FocusState.Programmatic);
+    }
+
+    private void OnOpenSource(object sender, RoutedEventArgs e)
+    {
+        Nav.SelectedItem = null;
+        Navigate("settings");
+    }
+
+    private void OnRefresh(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || _load is not null) return;
+        Nav.SelectedItem = WeatherTab;
+        Navigate("weather");
+        WeatherPage.RequestRefresh();
+    }
+
+    private async void OnPullRefresh(RefreshContainer sender, RefreshRequestedEventArgs args)
+    {
+        var deferral = args.GetDeferral();
+        try { if (_ready && _load is null) await Load(); }
+        finally { deferral.Complete(); }
+    }
+
+    private void OnMousePullStart(object sender, PointerRoutedEventArgs args)
+    {
+        if (!_ready || _load is not null || WeatherScroll.VerticalOffset > 1 ||
+            args.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        var point = args.GetCurrentPoint(Root);
+        if (!point.Properties.IsLeftButtonPressed || !Hero.CapturePointer(args.Pointer)) return;
+        _mousePullId = args.Pointer.PointerId;
+        _mouseOrigin = point.Position;
+    }
+
+    private static bool ValidPull(double deltaY, double deltaX) =>
+        deltaY >= MousePullThreshold && Math.Abs(deltaX) < deltaY * .6;
+
+    private void OnMousePullMove(object sender, PointerRoutedEventArgs args)
+    {
+        if (_mousePullId != args.Pointer.PointerId) return;
+        var p = args.GetCurrentPoint(Root).Position;
+        PullHint.Text = ValidPull(p.Y - _mouseOrigin.Y, p.X - _mouseOrigin.X)
+            ? "松开刷新" : "从顶部下拉刷新";
+    }
+
+    private void OnMousePullEnd(object sender, PointerRoutedEventArgs args)
+    {
+        if (_mousePullId != args.Pointer.PointerId) return;
+        var p = args.GetCurrentPoint(Root).Position;
+        bool triggered = ValidPull(p.Y - _mouseOrigin.Y, p.X - _mouseOrigin.X);
+        ResetMousePull();
+        Hero.ReleasePointerCapture(args.Pointer);
+        if (triggered && _load is null && WeatherScroll.VerticalOffset <= 1)
+            WeatherPage.RequestRefresh();
+    }
+
+    private void OnMousePullCanceled(object sender, PointerRoutedEventArgs args)
+    {
+        if (_mousePullId == args.Pointer.PointerId) ResetMousePull();
+    }
+
+    private void ResetMousePull()
+    {
+        _mousePullId = null;
+        PullHint.Text = "从顶部下拉刷新";
+    }
 
     private static string UserError(Exception e)
     {
@@ -106,7 +182,7 @@ public sealed partial class MainWindow : Window
         PlaceName.Text = city.Name;
         PlaceMode.Text = _local is null ? (city.Region.Length > 0 ? city.Region : "手动城市") : "当前位置";
         Loading.Visibility = Visibility.Visible;
-        RefreshButton.IsEnabled = false;
+        RefreshMenuItem.IsEnabled = false;
         WeatherError.IsOpen = false;
         try
         {
@@ -130,7 +206,7 @@ public sealed partial class MainWindow : Window
             {
                 _load = null;
                 Loading.Visibility = Visibility.Collapsed;
-                RefreshButton.IsEnabled = true;
+                RefreshMenuItem.IsEnabled = true;
             }
         }
     }
@@ -165,6 +241,7 @@ public sealed partial class MainWindow : Window
             try { Directory.CreateDirectory(_data); File.WriteAllText(LocationChoice, "on"); } catch { }
             LocateStatus.Text = "";
             Nav.SelectedItem = WeatherTab;
+            Navigate("weather");
             await Load();
             return true;
         }
@@ -221,6 +298,7 @@ public sealed partial class MainWindow : Window
                     catch (UnauthorizedAccessException) { }
                 }
                 Nav.SelectedItem = WeatherTab;
+                Navigate("weather");
                 await Load();
             };
             CityResults.Children.Add(button);
@@ -245,6 +323,7 @@ public sealed partial class MainWindow : Window
         _lastCity = null;
         SaveStatus.Text = "数据源已保存。";
         Nav.SelectedItem = WeatherTab;
+        Navigate("weather");
         await Load();
     }
 
