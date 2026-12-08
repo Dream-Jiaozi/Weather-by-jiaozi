@@ -50,11 +50,28 @@ enum HybridTests {
         let missing = DashboardWeatherCredits(weatherSource: nil, hourlySource: nil,
             weatherMetadata: [url], hourlyMetadata: [], airMetadata: nil, warningMetadata: nil)
         assert(missing.brands.isEmpty && missing.qMetadata.isEmpty)
-        let emptyWarning = DashboardWeatherCredits(weatherSource: nil, hourlySource: nil,
-            weatherMetadata: [], hourlyMetadata: [], airMetadata: nil, warningMetadata: [])
-        assert(emptyWarning.brands == [.qWeather] && emptyWarning.qMetadata.isEmpty)
+        // The screenshot: selected China is unavailable; only QWeather AQI and an active alert are shown.
+        let screenshot = DashboardWeatherCredits(weatherSource: nil, hourlySource: nil,
+            weatherMetadata: [], hourlyMetadata: [], airMetadata: [url], warningMetadata: [notice])
+        assert(screenshot.brands == [.qWeather])
+        assert(screenshot.label(for: .qWeather) == "空气质量和气象预警由和风天气提供")
+        assert(screenshot.label(for: .china) == nil && screenshot.qMetadata == [url, notice])
+        let airOnly = DashboardWeatherCredits(weatherSource: nil, hourlySource: nil,
+            weatherMetadata: [], hourlyMetadata: [], airMetadata: [url], warningMetadata: nil)
+        assert(airOnly.label(for: .qWeather) == "空气质量由和风天气提供")
+        let hourlyOnly = DashboardWeatherCredits(weatherSource: nil, hourlySource: qWeather,
+            weatherMetadata: [], hourlyMetadata: [], airMetadata: nil, warningMetadata: nil)
+        assert(hourlyOnly.label(for: .qWeather) == "逐小时预报由和风天气提供")
+        assert(mixed.label(for: .qWeather) == "空气质量由和风天气提供")
+        assert(mixed.label(for: .china) == "常规天气由中国天气（华风爱科）提供")
+        assert(mixed.label(for: .openMeteo) == "逐小时预报由Open-Meteo提供")
+        assert(all.label(for: .qWeather) == "数据由和风天气提供")
+        assert(QWeatherAttribution.compactOfficialURL(url)?.absoluteString == url)
+        assert(QWeatherAttribution.compactOfficialURL(notice) == nil)
+        assert(QWeatherAttribution.compactOfficialURL("https://dev.qweather.com/docs/terms/attribution/") != nil)
+        assert(QWeatherAttribution.compactOfficialURL("https://developer.qweather.com/attribution.html?different=1") == nil)
         assert(QWeatherAttribution.exactLines(["", "  ", "A", " A ", "A"]) == ["A", " A "])
-        print("PASS: exact dashboard attribution dedup, mixed and absent providers, empty confirmed warnings")
+        print("PASS: scoped dashboard source labels for missing-China screenshot, mixed, absent and actual all-Q; exact metadata URLs retained")
         let configuredQ = QWeatherConfig(host: "h2a9cf3mhs.xy.qweatherapi.com", key: "key-for-tests")!
         for product in QWeatherConfig.WeatherProduct.allCases {
             let request = configuredQ.forecastRequest(product, lat: 34.261, lon: 108.952)!

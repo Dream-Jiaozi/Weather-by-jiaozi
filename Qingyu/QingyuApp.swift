@@ -545,6 +545,10 @@ private struct WeatherHome: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(forecast == nil ? "暂时没取到天气" : "刷新失败，仍显示上次数据", systemImage: "exclamationmark.circle")
                                 .font(.headline)
+                            if forecast == nil {
+                                Text("常规天气：\(provider == .china ? "中国天气" : provider.name) · 暂未获取")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             Text(failure).font(.subheadline).foregroundStyle(.secondary)
                             HStack {
                                 Button("重试") { revision += 1 }.buttonStyle(.bordered).disabled(loading)
@@ -588,12 +592,16 @@ private struct WeatherHome: View {
                         }.buttonStyle(.plain)
                     }
                     if focused {
-                        sourceFooter(DashboardWeatherCredits(
-                            weatherSource: pageReport?.source, hourlySource: pageHours?.source,
-                            weatherMetadata: pageReport?.attributions ?? [], hourlyMetadata: pageHours?.attributions ?? [],
-                            airMetadata: pageAir?.value.attributions,
-                            warningMetadata: pageWarningTime == nil ? nil : warningCredits
-                        ))
+                        if pageAlerts.isEmpty {
+                            dashboardSourceFooter(report: pageReport, hours: pageHours,
+                                                  air: pageAir, warningCredits: nil)
+                        } else {
+                            TimelineView(.periodic(from: .now, by: 30)) { context in
+                                let hasVisibleWarning = pageAlerts.contains { $0.expiresAt.map { $0 > context.date } ?? true }
+                                dashboardSourceFooter(report: pageReport, hours: pageHours, air: pageAir,
+                                                      warningCredits: hasVisibleWarning ? warningCredits : nil)
+                            }
+                        }
                     }
                 }
                 .foregroundStyle(.white)
@@ -990,19 +998,32 @@ private struct WeatherHome: View {
         sheet = .metrics
     }
 
+    private func dashboardSourceFooter(report: Forecast?, hours: HourlyWeatherReport?,
+                                       air: ModuleSnapshot<AirQualityCN>?, warningCredits: [String]?) -> some View {
+        let displayedHours = report != nil && hours?.points.isEmpty == false ? hours : nil
+        return sourceFooter(DashboardWeatherCredits(
+            weatherSource: report?.source, hourlySource: displayedHours?.source,
+            weatherMetadata: report?.attributions ?? [], hourlyMetadata: displayedHours?.attributions ?? [],
+            airMetadata: air?.value.attributions, warningMetadata: warningCredits
+        ))
+    }
+
     private func sourceFooter(_ credits: DashboardWeatherCredits) -> some View {
         VStack(spacing: 7) {
-            if credits.brands.contains(.qWeather) {
-                QRegularCredit(lines: credits.qMetadata)
+            if let label = credits.label(for: .qWeather) {
+                QRegularCredit(lines: credits.qMetadata, label: label, compactOfficialLink: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             let other = credits.brands.filter { $0 != .qWeather }
             if !other.isEmpty {
-                HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(other, id: \.self) { candidate in
-                        Link(candidate.name, destination: candidate.website).font(.caption2)
+                        if let label = credits.label(for: candidate) {
+                            Link(label, destination: candidate.website)
+                        }
                     }
-                }.foregroundStyle(.white.opacity(0.85))
+                }.font(.footnote).foregroundStyle(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Rectangle().fill(.white.opacity(0.16)).frame(height: 1)
                 .padding(.horizontal, 10).accessibilityHidden(true)
@@ -2711,10 +2732,12 @@ private enum RegularWeatherRouting {
 
 struct QRegularCredit: View {
     let lines: [String]
+    var label = "数据由和风天气提供"
+    var compactOfficialLink = false
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Link("数据由和风天气提供", destination: RegularWeatherProvider.qWeather.website)
-            ExactQWeatherCreditLines(lines: lines)
+            Link(label, destination: RegularWeatherProvider.qWeather.website)
+            ExactQWeatherCreditLines(lines: lines, compactOfficialLink: compactOfficialLink)
         }
         .font(.footnote).foregroundStyle(.white.opacity(0.87))
     }
@@ -2722,11 +2745,18 @@ struct QRegularCredit: View {
 
 struct ExactQWeatherCreditLines: View {
     let lines: [String]
+    var compactOfficialLink = false
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     var body: some View {
         ForEach(Array(QWeatherAttribution.exactLines(lines).enumerated()), id: \.offset) { _, line in
-            Text(Self.linked(line)).tint(.cyan)
+            if compactOfficialLink, let link = QWeatherAttribution.compactOfficialURL(line) {
+                Link(destination: link) {
+                    Text("和风天气署名说明").foregroundStyle(Color(red: 0.43, green: 0.75, blue: 1))
+                }.accessibilityHint(line)
+            } else {
+                Text(Self.linked(line)).tint(.cyan)
+            }
         }
     }
 

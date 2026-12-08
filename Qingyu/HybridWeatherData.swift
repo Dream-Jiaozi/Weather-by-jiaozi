@@ -6,10 +6,18 @@ import FoundationNetworking
 struct DashboardWeatherCredits: Equatable {
     let brands: [RegularWeatherProvider]
     let qMetadata: [String]
+    private let weatherBrand: RegularWeatherProvider?
+    private let hourlyBrand: RegularWeatherProvider?
+    private let hasAir: Bool
+    private let hasWarnings: Bool
 
     init(weatherSource: String?, hourlySource: String?, weatherMetadata: [String], hourlyMetadata: [String],
          airMetadata: [String]?, warningMetadata: [String]?) {
         let qName = RegularWeatherProvider.qWeather.name
+        weatherBrand = RegularWeatherProvider.allCases.first { $0.name == weatherSource }
+        hourlyBrand = RegularWeatherProvider.allCases.first { $0.name == hourlySource }
+        hasAir = airMetadata != nil
+        hasWarnings = warningMetadata != nil
         brands = RegularWeatherProvider.allCases.filter {
             $0.name == weatherSource || $0.name == hourlySource ||
             ($0 == .qWeather && (airMetadata != nil || warningMetadata != nil))
@@ -19,12 +27,36 @@ struct DashboardWeatherCredits: Equatable {
                 + (airMetadata ?? []) + (warningMetadata ?? [])
         )
     }
+
+    func label(for brand: RegularWeatherProvider) -> String? {
+        guard brands.contains(brand) else { return nil }
+        if brand == .qWeather && brands == [.qWeather] && weatherBrand == .qWeather {
+            return "数据由和风天气提供"
+        }
+        var modules: [String] = []
+        if weatherBrand == brand { modules.append("常规天气") }
+        if hourlyBrand == brand && hourlyBrand != weatherBrand { modules.append("逐小时预报") }
+        if brand == .qWeather && hasAir { modules.append("空气质量") }
+        if brand == .qWeather && hasWarnings { modules.append("气象预警") }
+        let scopes = modules.count > 1 ? modules.dropLast().joined(separator: "、") + "和" + (modules.last ?? "") : (modules.first ?? "")
+        let name = brand == .china ? "中国天气（华风爱科）" : brand.name
+        return scopes + "由" + name + "提供"
+    }
 }
 
 enum QWeatherAttribution {
     static func exactLines(_ values: [String]) -> [String] {
         var seen = Set<Data>()
         return values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert(Data($0.utf8)).inserted }
+    }
+
+    static func compactOfficialURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw), url.absoluteString == raw, url.scheme == "https",
+              let host = url.host, ["developer.qweather.com", "dev.qweather.com"].contains(host.lowercased()),
+              url.user == nil, url.password == nil, url.port == nil, url.fragment == nil, url.query == nil,
+              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.path,
+              ["/attribution.html", "/docs/terms/attribution/", "/en/docs/terms/attribution/"].contains(path) else { return nil }
+        return url
     }
 
     static func isOfficial(_ host: String) -> Bool {
