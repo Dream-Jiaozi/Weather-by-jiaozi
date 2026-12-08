@@ -15,7 +15,7 @@ test -x "$app/Qingyu"
 test -f "$app/Info.plist"
 test -f "$app/Assets.car"
 test -f "$app/PrivacyInfo.xcprivacy"
-xcrun lipo -verify_arch arm64 "$app/Qingyu"
+xcrun lipo -archs "$app/Qingyu" | grep -Eq '(^|[[:space:]])arm64([[:space:]]|$)'
 xcrun vtool -show-build "$app/Qingyu" | grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)'
 /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist" | grep -Fx 'com.dreamjiaozi.qingyu'
 mkdir -p "$root/dist" "$scratch/Payload"
