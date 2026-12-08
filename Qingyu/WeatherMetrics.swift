@@ -337,3 +337,12 @@ enum DashboardCalendar {
         return date
     }
 }
+
+enum WeatherPageDeck {
+    static func destination(from page: Int, count: Int, dx: Double, dy: Double, overHourly: Bool) -> Int? {
+        guard !overHourly, dx.isFinite, dy.isFinite, (0..<count).contains(page),
+              abs(dx) >= 42, abs(dx) >= abs(dy) * 1.45 else { return nil }
+        let target = page + (dx < 0 ? 1 : -1)
+        return (0..<count).contains(target) ? target : nil
+    }
+}

@@ -157,6 +157,11 @@ private struct WeatherHome: View {
     @Binding var pendingURL: URL?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var showProvenance = false
+    @State private var deckCities = SavedCity.deck()
+    @State private var hourlySwipeGuard = WeatherHourlySwipeGuard()
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
     @State private var savedCity = SavedCity.load()
@@ -347,7 +352,18 @@ private struct WeatherHome: View {
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
+            .id(usesLocation ? "current-location" : savedCity.id)
             .coordinateSpace(name: "weather-home-scroll")
+            .onPreferenceChange(HourlySwipeBoundsKey.self) { hourlySwipeGuard.frame = $0 }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24, coordinateSpace: .named("weather-home-scroll"))
+                    .onEnded { drag in
+                        let target = WeatherPageDeck.destination(from: pageIndex, count: deckCities.count + 1,
+                            dx: Double(drag.translation.width), dy: Double(drag.translation.height),
+                            overHourly: hourlySwipeGuard.frame.contains(drag.startLocation))
+                        if let target { selectPage(target) }
+                    }
+            )
             .onPreferenceChange(DashboardOffsetKey.self) { heroBottom in
                 let next = forecast != nil && heroBottom < (compactHero ? 62 : 48)
                 if next != compactHero {
@@ -410,18 +426,14 @@ private struct WeatherHome: View {
             .alert("组件授权码", isPresented: $showWidgetCopyResult) {
                 Button("好", role: .cancel) {}
             } message: { Text(widgetCopyNote) }
+            .fullScreenCover(isPresented: $showProvenance) { provenancePage }
             .sheet(item: $sheet) { item in
                 switch item {
                 case .cities:
-                    CityPicker(key: weatherKey, regular: provider, onLocation: {
-                        usesLocation = true
-                        positioning.refresh(ask: true, force: true)
-                    }) { next in
-                        usesLocation = false
-                        savedCity = next
-                        // Persist the explicit choice without WeatherCN's provider-specific identifier.
-                        SavedCity.save(next)
-                    }
+                    CityPicker(key: weatherKey, regular: provider, deck: deckCities,
+                               selectedCityID: usesLocation ? nil : savedCity.id, onLocation: {
+                        selectPage(0, forceLocation: true)
+                    }, onSelect: selectCity)
                 case .sources:
                     SourcePicker(key: key, provider: $provider, air: qWeather) { next, nextAir in
                         if next != key {
@@ -502,54 +514,104 @@ private struct WeatherHome: View {
         }.buttonStyle(.plain)
     }
 
-    private var dashboardDock: some View {
-        HStack(spacing: 10) {
+    private var pageIndex: Int {
+        if usesLocation { return 0 }
+        return (deckCities.firstIndex { $0.id == savedCity.id } ?? 0) + 1
+    }
+
+    private func selectCity(_ next: City) {
+        let pending = SavedCity.add(next, to: deckCities)
+        if reduceMotion { deckCities = pending; savedCity = next; usesLocation = false; compactHero = false }
+        else {
+            withAnimation(.easeInOut(duration: 0.20)) {
+                deckCities = pending; savedCity = next; usesLocation = false; compactHero = false
+            }
+        }
+        SavedCity.save(next)
+        SavedCity.saveDeck(pending)
+    }
+
+    private func selectPage(_ index: Int, forceLocation: Bool = false) {
+        guard index >= 0, index <= deckCities.count else { return }
+        if index == 0 {
+            if reduceMotion { usesLocation = true; compactHero = false }
+            else { withAnimation(.easeInOut(duration: 0.20)) { usesLocation = true; compactHero = false } }
+            positioning.refresh(ask: true, force: forceLocation)
+        } else if index != pageIndex {
+            selectCity(deckCities[index - 1])
+        }
+    }
+
+    private var allowGlass: Bool { !reduceTransparency && contrast != .increased }
+
+    @ViewBuilder private var dashboardDock: some View {
+        if #available(iOS 26.0, *), allowGlass {
+            GlassEffectContainer(spacing: 12) {
+                dockContent
+            }
+            .padding(.horizontal, 12).padding(.vertical, 5)
+        } else {
+            dockContent
+                .padding(.horizontal, 12).padding(.vertical, 3)
+                .background {
+                    if allowGlass { Rectangle().fill(.ultraThinMaterial) }
+                    else { Color(red: 0.10, green: 0.14, blue: 0.21) }
+                }
+                .overlay(alignment: .top) {
+                    Rectangle().fill(.white.opacity(0.13)).frame(height: 1).allowsHitTesting(false)
+                }
+        }
+    }
+
+    private var dockContent: some View {
+        HStack(spacing: 8) {
             Menu {
-                Button {
-                    usesLocation = true
-                    positioning.refresh(ask: true, force: true)
-                } label: { Label("使用当前位置", systemImage: "location.fill") }
+                Button { selectPage(0, forceLocation: true) } label: { Label("使用当前位置", systemImage: "location.fill") }
                 Button { Task { await refreshBoth() } } label: { Label("刷新天气", systemImage: "arrow.clockwise") }
                     .disabled(loading)
                 Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
                 Button { sheet = .alerts } label: { Label("通知与预警", systemImage: "bell") }
             } label: {
-                Image(systemName: "ellipsis.circle").font(.system(size: 23)).frame(width: 48, height: 44)
+                Image(systemName: "ellipsis").font(.system(size: 23, weight: .medium))
+                    .frame(width: 46, height: 44).contentShape(Rectangle()).dashboardGlass(allowGlass)
+            }.accessibilityLabel("更多")
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                pageButton(index: 0, name: "当前位置", systemImage: "location.fill")
+                ForEach(Array(deckCities.enumerated()), id: \.element.id) { offset, choice in
+                    pageButton(index: offset + 1, name: choice.name, systemImage: nil)
+                }
             }
-            .accessibilityLabel("更多")
-            Spacer()
-            HStack(spacing: 2) {
-                Button {
-                    usesLocation = true
-                    positioning.refresh(ask: true, force: true)
-                } label: {
-                    Image(systemName: "location.fill").font(.system(size: 11, weight: .semibold))
-                        .opacity(usesLocation ? 1 : 0.44).frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("当前位置")
-                .accessibilityAddTraits(usesLocation ? .isSelected : [])
-                Button { usesLocation = false } label: {
-                    Circle().fill(.white.opacity(usesLocation ? 0.44 : 1)).frame(width: 8, height: 8)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("常用城市，\(savedCity.name)")
-                .accessibilityAddTraits(usesLocation ? [] : .isSelected)
-            }.buttonStyle(.plain)
-            Spacer()
+            .dashboardGlass(allowGlass)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("天气城市页")
+            .accessibilityAdjustableAction { direction in
+                if direction == .increment { selectPage(pageIndex + 1) }
+                if direction == .decrement { selectPage(pageIndex - 1) }
+            }
+            Spacer(minLength: 0)
             Button { sheet = .cities } label: {
-                Image(systemName: "list.bullet").font(.system(size: 22)).frame(width: 48, height: 44)
-                    .contentShape(Rectangle())
+                Image(systemName: "list.bullet").font(.system(size: 21, weight: .medium))
+                    .frame(width: 46, height: 44).contentShape(Rectangle()).dashboardGlass(allowGlass)
             }
-            .buttonStyle(.plain)
             .accessibilityLabel("城市列表与搜索")
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 3)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Rectangle().fill(.white.opacity(0.13)).frame(height: 1).allowsHitTesting(false)
+        .buttonStyle(.plain)
+    }
+
+    private func pageButton(index: Int, name: String, systemImage: String?) -> some View {
+        Button { selectPage(index, forceLocation: index == 0) } label: {
+            Group {
+                if let systemImage { Image(systemName: systemImage).font(.system(size: 11, weight: .semibold)) }
+                else { Circle().fill(.white).frame(width: 7, height: 7) }
+            }
+            .opacity(pageIndex == index ? 1 : 0.57)
+            .frame(width: deckCities.count == 4 ? 34 : 42, height: 44)
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(pageIndex == index ? .isSelected : [])
     }
 
     private var backdrop: some View {
@@ -610,25 +672,87 @@ private struct WeatherHome: View {
     }
 
     private var sourceFooter: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Link(destination: provider.website) {
-                Label("天气：\(forecast?.source ?? provider.name)", systemImage: "arrow.up.right")
+        VStack(spacing: 7) {
+            Rectangle().fill(.white.opacity(0.16)).frame(height: 1)
+                .padding(.horizontal, 10).accessibilityHidden(true)
+            Button { showProvenance = true } label: {
+                HStack(spacing: 5) {
+                    Text("天气数据和地图数据来源")
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            if provider == .openMeteo {
-                Link("Open-Meteo 天气数据 · CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
-            }
-            if let time = forecastFetchedAt { Text("天气获取于 \(DashboardTime.label(time))") }
-            if let updated = forecast?.current.updated, !updated.isEmpty { Text("天气实况观测于 \(updated)") }
-            Text("气象预警：和风天气")
-            if warningScope == alertRecordScope, let time = warningsFetchedAt { Text("预警检查于 \(DashboardTime.label(time))") }
-            if let warningsError { Text(warningsError) }
-            Button("查看预警详情") { sheet = .warnings }
-            Text("空气质量：和风天气")
-            Link("前往和风天气", destination: URL(string: "https://www.qweather.com/")!)
-            if let time = selectedAir?.fetchedAt { Text("空气质量获取于 \(DashboardTime.label(time))") }
-            Text("日出日落与月相：本机估算")
+            .buttonStyle(.plain)
+            .foregroundStyle(.white.opacity(0.85))
+            .font(.footnote)
         }
-        .font(.footnote).foregroundStyle(.white.opacity(0.82)).padding(.horizontal, 4)
+        .padding(.top, 4)
+    }
+
+    private var provenancePage: some View {
+        NavigationStack {
+            Form {
+                Section("天气") {
+                    Text("常规天气配置：\(provider.name)")
+                    if let shown = forecast {
+                        Text("显示的数据：\(shown.source)")
+                        if let time = forecastFetchedAt { Text("天气获取于 \(DashboardTime.label(time))") }
+                        if !shown.current.updated.isEmpty { Text("天气实况观测于 \(shown.current.updated)") }
+                        if shown.source != RegularWeatherProvider.openMeteo.name,
+                           shown.metrics.current[.pressure]?.isOpenMeteoSupplement == true {
+                            Text("气压来源：Open-Meteo")
+                        }
+                    } else {
+                        Text("目前没有显示天气实况")
+                    }
+                    Text("最近请求时间未单独记录。").font(.footnote).foregroundStyle(.secondary)
+                    Link("前往 \(provider.name)", destination: provider.website)
+                    if provider == .openMeteo || forecast?.source == RegularWeatherProvider.openMeteo.name {
+                        Link("Open-Meteo · CC BY 4.0", destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                    }
+                }
+                Section("空气质量与预警") {
+                    Link("前往和风天气", destination: URL(string: "https://www.qweather.com/")!)
+                    Text("AQI CN 与气象预警使用和风天气；发布机构见预警原文。")
+                    if let air = selectedAir {
+                        Text("空气质量获取于 \(DashboardTime.label(air.fetchedAt))")
+                        if let observed = air.value.observedAt { Text("空气质量观测于 \(DashboardTime.label(observed))") }
+                        Text(air.fresh(at: .now, ttl: HybridStores.airTTL) ? "空气质量缓存有效（60 分钟）" : "空气质量为上次结果（60 分钟缓存已到期）")
+                        provenanceCredits(air.value.attributions)
+                    } else { Text("空气质量暂无数据（按城市缓存 60 分钟）") }
+                    if let time = activeWarningTime { Text("预警检查获取于 \(DashboardTime.label(time))") }
+                    Text("预警按城市缓存 5 分钟；有效时间见预警原文。")
+                    if let warningsError { Text(warningsError) }
+                    if let airReadout { Text(airReadout) }
+                    if warningScope == alertRecordScope { provenanceCredits(warningCredits) }
+                    Text("最近请求时间未单独记录。").font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("地图与天文") {
+                    Text("当前页面不显示地图瓦片。日出、日落与月相由设备本机估算。")
+                    if provider == .openMeteo {
+                        Link("Open-Meteo 地名检索（GeoNames）", destination: URL(string: "https://open-meteo.com/en/docs/geocoding-api")!)
+                    }
+                }
+            }
+            .navigationTitle("天气数据和地图数据来源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { showProvenance = false } label: { Label("返回", systemImage: "chevron.left") }
+                }
+            }
+        }
+    }
+
+    private func provenanceCredits(_ values: [String]) -> some View {
+        ForEach(Array(values.enumerated()), id: \.offset) { _, credit in
+            if let url = URL(string: credit), url.scheme == "https", url.host != nil {
+                Link(QWeatherAttribution.label(credit, url: url), destination: url)
+            } else {
+                Text(credit).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
     }
 
     @MainActor private func rescheduleBriefs() {
@@ -852,6 +976,8 @@ private struct WeatherHome: View {
 private struct CityPicker: View {
     let key: String
     let regular: RegularWeatherProvider
+    let deck: [City]
+    let selectedCityID: String?
     let onLocation: () -> Void
     let onSelect: (City) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -868,10 +994,19 @@ private struct CityPicker: View {
                     Button {
                         onLocation()
                         dismiss()
-                    } label: { Label("当前位置", systemImage: "location.fill") }
+                    } label: {
+                        HStack {
+                            Label("当前位置", systemImage: "location.fill")
+                            Spacer()
+                            if selectedCityID == nil { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                        }
+                    }
                 }
                 if term.isEmpty {
-                    Section("常用城市") { ForEach(WeatherAPI.cities.prefix(10)) { row($0) } }
+                    Section("天气页面") { ForEach(deck) { row($0) } }
+                    Section("推荐城市") {
+                        ForEach(WeatherAPI.cities.filter { candidate in !deck.contains { $0.id == candidate.id } }.prefix(10)) { row($0) }
+                    }
                 } else {
                     if isSearching { ProgressView("搜索中…") }
                     if let failure { Text(failure).foregroundStyle(.secondary) }
@@ -918,7 +1053,8 @@ private struct CityPicker: View {
                     }
                 }
                 Spacer()
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                Image(systemName: selectedCityID == city.id ? "checkmark" : "chevron.right").font(.caption)
+                    .foregroundStyle(selectedCityID == city.id ? Color.accentColor : Color.secondary)
             }
             .contentShape(Rectangle())
         }
@@ -1018,6 +1154,27 @@ private struct SourcePicker: View {
 }
 
 private enum SavedCity {
+    private static let deckKey = "qingyu-city-pages-v1"
+
+    static func deck() -> [City] {
+        let stored = UserDefaults.standard.data(forKey: deckKey).flatMap { try? JSONDecoder().decode([City].self, from: $0) } ?? []
+        return add(load(), to: stored)
+    }
+
+    static func add(_ city: City, to saved: [City]) -> [City] {
+        var items = saved
+        if let index = items.firstIndex(where: { $0.id == city.id }) { items[index] = city }
+        else { items.append(city) }
+        return Array(items.suffix(4))
+    }
+
+    static func saveDeck(_ items: [City]) {
+        let safe = items.map { city -> City in
+            var city = city; city.locationKey = nil; return city
+        }
+        if let bytes = try? JSONEncoder().encode(safe) { UserDefaults.standard.set(bytes, forKey: deckKey) }
+    }
+
     static func load() -> City {
         guard let data = UserDefaults.standard.data(forKey: "preferred-city"),
               let city = try? JSONDecoder().decode(City.self, from: data) else { return WeatherAPI.cities[0] }
@@ -1042,9 +1199,9 @@ extension View {
         }
     }
 
-    @ViewBuilder func liquidControl() -> some View {
-        if #available(iOS 26.0, *) { glassEffect(.regular.interactive(), in: .capsule) }
-        else { background(.regularMaterial, in: Capsule()) }
+    @ViewBuilder func dashboardGlass(_ allowed: Bool) -> some View {
+        if #available(iOS 26.0, *), allowed { glassEffect(.regular.interactive(), in: .capsule) }
+        else { self }
     }
 }
 

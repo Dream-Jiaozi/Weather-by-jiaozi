@@ -3,6 +3,13 @@ import Foundation
 @main
 enum HybridTests {
     static func main() async throws {
+        assert(WeatherPageDeck.destination(from: 0, count: 4, dx: -79, dy: 12, overHourly: false) == 1)
+        assert(WeatherPageDeck.destination(from: 3, count: 4, dx: 96, dy: 4, overHourly: false) == 2)
+        assert(WeatherPageDeck.destination(from: 0, count: 4, dx: 80, dy: 5, overHourly: false) == nil)
+        assert(WeatherPageDeck.destination(from: 3, count: 4, dx: -80, dy: 5, overHourly: false) == nil)
+        assert(WeatherPageDeck.destination(from: 1, count: 4, dx: -100, dy: 4, overHourly: true) == nil)
+        assert(WeatherPageDeck.destination(from: 1, count: 4, dx: -60, dy: 110, overHourly: false) == nil)
+        assert(WeatherPageDeck.destination(from: 1, count: 4, dx: -26, dy: 4, overHourly: false) == nil)
         assert(RegularWeatherProvider.china.apiKey("china-key") == "china-key")
         assert(RegularWeatherProvider.openMeteo.apiKey("china-key") == "")
         assert(RegularWeatherProvider.openMeteo.cacheFields(cityID: "city", chinaKey: "china-key")
