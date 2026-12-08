@@ -354,6 +354,13 @@ struct WeatherNativeDeck: Equatable {
         return slots.contains(saved) ? saved : (slots.dropFirst().first ?? .location)
     }
 
+    static func settledSlot(in slots: [Slot], x: Double, pageWidth: Double) -> Slot? {
+        guard !slots.isEmpty, x.isFinite, pageWidth.isFinite, pageWidth > 0 else { return nil }
+        // Clamp first so extreme/invalid UIKit offsets cannot overflow an integer conversion.
+        let position = min(Double(slots.count - 1), max(0, x / pageWidth))
+        return slots[Int(position.rounded())]
+    }
+
     func selectionChange(from current: Slot, to requested: Slot) -> Int? {
         guard requested != current else { return nil }
         return slots.firstIndex(of: requested)
@@ -380,5 +387,14 @@ enum WeatherLegalConsent {
     static func route(welcomeComplete: Bool, stored: String) -> Route {
         if isAccepted(stored) { return .dashboard }
         return welcomeComplete ? .agreement : .intro
+    }
+}
+
+struct WeatherBackdropPhase: Equatable {
+    var theme = "cloud"
+
+    func receiving(_ icon: String?, moving: Bool) -> Self {
+        guard !moving, let icon else { return self }
+        return Self(theme: icon)
     }
 }

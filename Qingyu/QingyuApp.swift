@@ -278,6 +278,9 @@ private struct WeatherHome: View {
     @State private var showProvenance = false
     @State private var deckCities = SavedCity.deck()
     @State private var nativePageCache: [String: ModuleSnapshot<Forecast>] = [:]
+    @State private var requestedPage: WeatherNativeDeck.Slot?
+    @State private var backgroundTheme = WeatherBackdropPhase()
+    @State private var pagerMoving = false
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
     @State private var savedCity = SavedCity.load()
@@ -392,20 +395,21 @@ private struct WeatherHome: View {
 
     var body: some View {
         NavigationStack {
-            TabView(selection: selectedNativeTabBinding) {
-                ForEach(nativeDeck.slots, id: \.self) { slot in
-                    Group {
-                        if slot == selectedNativeTab {
-                            nativeLivePage
-                        } else {
-                            nativeCachedPage(slot)
-                        }
-                    }
-                    .tag(slot)
-                }
+            SystemWeatherPager(pages: nativeDeck.slots, settled: selectedNativeTab,
+                               requested: requestedPage, reduceMotion: reduceMotion,
+                               onMoving: { pagerMoving = true }, onSettled: commitNativePage) { slot in
+                if slot == selectedNativeTab { AnyView(nativeLivePage.id(slot)) }
+                else { AnyView(nativeCachedPage(slot).id(slot)) }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .background(backdrop.ignoresSafeArea())
+            .background {
+                ZStack {
+                    Color(red: 0.15, green: 0.28, blue: 0.49)
+                    weatherBackdrop(backgroundTheme.theme).id(backgroundTheme.theme).transition(.opacity)
+                }.ignoresSafeArea().accessibilityHidden(true)
+            }
+            .onChange(of: forecast?.current.icon, initial: true) { _, icon in
+                applyBackground(icon: icon, moving: pagerMoving)
+            }
             .toolbar(.hidden, for: .navigationBar)
             .preferredColorScheme(.dark)
             .task(id: nativeCacheKeys) { await refreshNativePageCache() }
@@ -599,7 +603,6 @@ private struct WeatherHome: View {
                     .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .background(backdrop.ignoresSafeArea())
             .overlayPreferenceValue(WeatherSurfaceBounds.self) { anchors in
                 if forecast?.current.icon == "snow" {
                     GeometryReader { proxy in
@@ -618,7 +621,7 @@ private struct WeatherHome: View {
                     }
                     .padding(.horizontal, 16).padding(.vertical, 6)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(.ultraThinMaterial, ignoresSafeAreaEdges: .top)
+                    .background(.ultraThinMaterial)
                     .allowsHitTesting(false)
                     .accessibilityElement(children: .combine)
                     .transition(reduceMotion ? .identity : .opacity)
@@ -644,13 +647,6 @@ private struct WeatherHome: View {
     private var nativeDeck: WeatherNativeDeck { WeatherNativeDeck(savedIDs: deckCities.map(\.id)) }
     private var selectedNativeTab: WeatherNativeDeck.Slot {
         nativeDeck.selection(usesLocation: usesLocation, savedID: savedCity.id)
-    }
-
-    private var selectedNativeTabBinding: Binding<WeatherNativeDeck.Slot> {
-        Binding(get: { selectedNativeTab }, set: { requested in
-            guard let index = nativeDeck.selectionChange(from: selectedNativeTab, to: requested) else { return }
-            selectPage(index)
-        })
     }
 
     private func nativePageCity(_ slot: WeatherNativeDeck.Slot) -> City? {
@@ -718,7 +714,6 @@ private struct WeatherHome: View {
             .frame(maxWidth: 680).frame(maxWidth: .infinity)
         }
         // Nonselected slots are real native pages, but never animate particles or start weather work.
-        .background(weatherBackdrop(sample?.value.current.icon ?? "cloud").ignoresSafeArea())
         .accessibilityHidden(true)
     }
 
@@ -726,38 +721,55 @@ private struct WeatherHome: View {
 
     private func selectCity(_ next: City) {
         let pending = SavedCity.add(next, to: deckCities)
-        if reduceMotion { deckCities = pending; savedCity = next; usesLocation = false; compactHero = false }
-        else {
-            withAnimation(.easeInOut(duration: 0.20)) {
-                deckCities = pending; savedCity = next; usesLocation = false; compactHero = false
-            }
-        }
-        SavedCity.save(next)
+        deckCities = pending
         SavedCity.saveDeck(pending)
+        requestedPage = .saved(next.id)
     }
 
     private func selectPage(_ index: Int, forceLocation: Bool = false) {
         guard nativeDeck.slots.indices.contains(index) else { return }
-        let previous = selectedNativeTab
-        let requested = nativeDeck.slots[index]
-        switch requested {
-        case .location:
-            if requested != previous {
-                // The native pager owns the animation; don't attach SwiftUI transitions to its content.
-                usesLocation = true
-                compactHero = false
-            }
-            positioning.refresh(ask: true, force: forceLocation)
-        case .saved:
-            if requested != previous, let next = nativePageCity(requested) { selectCity(next) }
+        let page = nativeDeck.slots[index]
+        if page == selectedNativeTab {
+            if page == .location && forceLocation { positioning.refresh(ask: true, force: true) }
+            return
         }
-        if requested != previous, let snapshot = nativePageSample(city) {
+        requestedPage = page
+    }
+
+    private func applyBackground(icon: String?, moving: Bool) {
+        let updated = backgroundTheme.receiving(icon, moving: moving)
+        guard updated != backgroundTheme else { return }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) { backgroundTheme = updated }
+    }
+
+    private func commitNativePage(_ page: WeatherNativeDeck.Slot) {
+        requestedPage = nil
+        pagerMoving = false
+        guard nativeDeck.slots.contains(page), page != selectedNativeTab else {
+            applyBackground(icon: forecast?.current.icon, moving: false)
+            return
+        }
+        compactHero = false
+        failure = nil
+        hourlyPreview = nil
+        switch page {
+        case .location:
+            usesLocation = true
+            positioning.refresh(ask: true)
+        case .saved:
+            guard let next = nativePageCity(page) else { return }
+            usesLocation = false
+            savedCity = next
+            SavedCity.save(next)
+        }
+        if let snapshot = nativePageSample(city) {
             var report = snapshot.value
             report.metrics = HybridStores.withAstronomy(report.metrics, city: city)
             reportTarget = LoadID(city, weatherKey, provider, 0)
-            forecast = report; forecastFetchedAt = snapshot.fetchedAt
-            hourlyPreview = nil; failure = nil
+            forecast = report
+            forecastFetchedAt = snapshot.fetchedAt
         }
+        applyBackground(icon: forecast?.current.icon, moving: false)
     }
 
     private var allowGlass: Bool { !reduceTransparency && contrast != .increased }
@@ -771,13 +783,7 @@ private struct WeatherHome: View {
         } else {
             dockContent
                 .padding(.horizontal, 12).padding(.vertical, 3)
-                .background {
-                    if allowGlass { Rectangle().fill(.ultraThinMaterial) }
-                    else { Color(red: 0.10, green: 0.14, blue: 0.21) }
-                }
-                .overlay(alignment: .top) {
-                    Rectangle().fill(.white.opacity(0.13)).frame(height: 1).allowsHitTesting(false)
-                }
+                .background(.clear)
         }
     }
 
@@ -834,8 +840,6 @@ private struct WeatherHome: View {
         .accessibilityLabel(name)
         .accessibilityAddTraits(pageIndex == index ? .isSelected : [])
     }
-
-    private var backdrop: some View { weatherBackdrop(forecast?.current.icon ?? "cloud") }
 
     private func weatherBackdrop(_ theme: String) -> some View {
         let sky: [Color]
@@ -1196,6 +1200,218 @@ private struct WeatherHome: View {
     }
 
 
+}
+
+
+private struct SystemWeatherPager: UIViewControllerRepresentable {
+    typealias Slot = WeatherNativeDeck.Slot
+    let pages: [Slot]
+    let settled: Slot
+    let requested: Slot?
+    let reduceMotion: Bool
+    let onMoving: () -> Void
+    let onSettled: (Slot) -> Void
+    let page: (Slot) -> AnyView
+
+    func makeUIViewController(context: Context) -> SystemWeatherPagerController {
+        let controller = SystemWeatherPagerController()
+        controller.update(self)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: SystemWeatherPagerController, context: Context) {
+        controller.update(self)
+    }
+}
+
+private final class SystemWeatherPagerController: UIViewController, UICollectionViewDataSource,
+        UICollectionViewDelegateFlowLayout {
+    typealias Slot = WeatherNativeDeck.Slot
+    private let layout = UICollectionViewFlowLayout()
+    private lazy var list = UICollectionView(frame: .zero, collectionViewLayout: layout)
+    private var configuration: SystemWeatherPager?
+    private var pages: [Slot] = []
+    private var slotOnScreen: Slot?
+    private var animatingTo: Slot?
+    private var emittedSlot: Slot?
+    private var layoutSize = CGSize.zero
+    private var needsPosition = true
+    private var movementReported = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        layout.scrollDirection = .horizontal
+        layout.minimumInteritemSpacing = 0
+        layout.minimumLineSpacing = 0
+        layout.estimatedItemSize = .zero
+        list.backgroundColor = .clear
+        list.isOpaque = false
+        list.contentInsetAdjustmentBehavior = .never
+        list.isPagingEnabled = true
+        list.bounces = false
+        list.alwaysBounceHorizontal = false
+        list.alwaysBounceVertical = false
+        list.isDirectionalLockEnabled = true
+        list.showsHorizontalScrollIndicator = false
+        list.showsVerticalScrollIndicator = false
+        list.delegate = self
+        list.dataSource = self
+        list.register(WeatherPagerCell.self, forCellWithReuseIdentifier: "weather")
+        list.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(list)
+        NSLayoutConstraint.activate([
+            list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            list.topAnchor.constraint(equalTo: view.topAnchor),
+            list.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let size = list.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        if layoutSize != size {
+            layoutSize = size
+            layout.invalidateLayout()
+            needsPosition = true
+        }
+        if needsPosition {
+            needsPosition = false
+            list.layoutIfNeeded()
+            if let slot = slotOnScreen ?? configuration?.settled, let index = pages.firstIndex(of: slot) {
+                list.setContentOffset(CGPoint(x: CGFloat(index) * layoutSize.width, y: 0), animated: false)
+            }
+        }
+        runRequestedPage()
+    }
+
+    func update(_ next: SystemWeatherPager) {
+        loadViewIfNeeded()
+        configuration = next
+        if next.settled == emittedSlot { emittedSlot = nil }
+        if pages != next.pages {
+            pages = next.pages
+            if let current = slotOnScreen, !pages.contains(current) { slotOnScreen = nil }
+            if let target = animatingTo, !pages.contains(target) { animatingTo = nil }
+            list.reloadData()
+            needsPosition = true
+            view.setNeedsLayout()
+        } else if !isMoving {
+            for indexPath in list.indexPathsForVisibleItems {
+                guard pages.indices.contains(indexPath.item),
+                      let cell = list.cellForItem(at: indexPath) as? WeatherPagerCell else { continue }
+                cell.show(next.page(pages[indexPath.item]), in: self)
+            }
+            if !needsPosition { runRequestedPage() }
+        }
+    }
+
+    private var isMoving: Bool { list.isTracking || list.isDragging || list.isDecelerating || animatingTo != nil }
+
+    private func reportMoving() {
+        guard !movementReported else { return }
+        movementReported = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.movementReported else { return }
+            self.configuration?.onMoving()
+        }
+    }
+
+    private func runRequestedPage() {
+        guard let configuration, let requested = configuration.requested,
+              requested != emittedSlot, requested != animatingTo, !list.isTracking, !list.isDragging,
+              !list.isDecelerating, layoutSize.width > 0,
+              let index = pages.firstIndex(of: requested) else { return }
+        let x = CGFloat(index) * layoutSize.width
+        if configuration.reduceMotion || abs(list.contentOffset.x - x) < 0.5 {
+            list.setContentOffset(CGPoint(x: x, y: 0), animated: false)
+            reportSettled()
+        } else {
+            animatingTo = requested
+            reportMoving()
+            list.setContentOffset(CGPoint(x: x, y: 0), animated: true)
+        }
+    }
+
+    private func reportSettled() {
+        guard let slot = WeatherNativeDeck.settledSlot(in: pages,
+            x: Double(list.contentOffset.x), pageWidth: Double(layoutSize.width)) else { return }
+        slotOnScreen = slot
+        animatingTo = nil
+        let wasMoving = movementReported
+        movementReported = false
+        guard let configuration, slot != emittedSlot,
+              wasMoving || slot != configuration.settled || configuration.requested != nil else { return }
+        emittedSlot = slot
+        // Delegate and no-animation paths may run while a representable is being updated.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.emittedSlot == slot else { return }
+            self.configuration?.onSettled(slot)
+        }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        animatingTo = nil
+        reportMoving()
+    }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { reportSettled() }
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { reportSettled() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { reportSettled() }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { pages.count }
+
+    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
+                         sizeForItemAt indexPath: IndexPath) -> CGSize {
+        collectionView.bounds.size
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "weather", for: indexPath) as! WeatherPagerCell
+        if pages.indices.contains(indexPath.item), let configuration {
+            cell.show(configuration.page(pages[indexPath.item]), in: self)
+        }
+        return cell
+    }
+}
+
+private final class WeatherPagerCell: UICollectionViewCell {
+    private var host: UIHostingController<AnyView>?
+
+    func show(_ root: AnyView, in parent: UIViewController) {
+        if let host { host.rootView = root; return }
+        let controller = UIHostingController(rootView: root)
+        controller.safeAreaRegions = []
+        host = controller
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+        parent.addChild(controller)
+        let hostingView = controller.view!
+        hostingView.isOpaque = false
+        hostingView.backgroundColor = .clear
+        hostingView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(hostingView)
+        NSLayoutConstraint.activate([
+            hostingView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        ])
+        controller.didMove(toParent: parent)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        if let host {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+        host = nil
+    }
 }
 
 private struct CityPicker: View {
