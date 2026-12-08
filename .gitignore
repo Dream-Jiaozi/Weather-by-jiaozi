@@ -11,3 +11,9 @@ xcuserdata/
 .env.*
 *.sqlite
 *.sqlite-*
+
+**/.gradle/
+**/build/
+**/local.properties
+*.jks
+*.keystore

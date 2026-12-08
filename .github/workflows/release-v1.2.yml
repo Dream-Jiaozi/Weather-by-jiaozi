@@ -1,0 +1,72 @@
+name: Publish Qingyu 1.2
+on:
+  push:
+    branches: [main]
+    paths: ['releases/v1.2.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: qingyu-release-v1-2
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Assemble and verify Android APK
+        shell: bash
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+          gradle --project-dir android :app:assembleDebug --no-daemon
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "$apk" | grep -F "versionName='1.2'"
+          mkdir release-assets
+          cp "$apk" release-assets/Qingyu-Android-1.2.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Qingyu-Android-1.2
+          path: release-assets/Qingyu-Android-1.2.apk
+          if-no-files-found: error
+  publish:
+    if: github.repository == 'Dream-Jiaozi/Weather-by-jiaozi' && github.ref == 'refs/heads/main'
+    needs: apk
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Qingyu-Android-1.2
+          path: release-assets
+      - name: Publish verified APK and previously verified IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download 47985319050 --repo "$GITHUB_REPOSITORY" --name Qingyu-unsigned-ipa --dir ios-artifact
+          echo '2e3b882d81882d009d27796c9b70e4f1f14aa8d105e0696bd34c51291220a2e2  ios-artifact/Qingyu-unsigned.ipa' | sha256sum -c
+          cp ios-artifact/Qingyu-unsigned.ipa release-assets/Qingyu-iOS-1.2-unsigned.ipa
+          (cd release-assets; sha256sum ./*.apk ./*.ipa > SHA256SUMS.txt)
+          if gh release view v1.2 >/dev/null 2>&1; then
+            echo 'Release v1.2 already exists; not overwriting it.'
+            exit 1
+          fi
+          gh release create v1.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title '晴屿天气 1.2' --notes-file releases/v1.2.md \
+            release-assets/Qingyu-Android-1.2.apk release-assets/Qingyu-iOS-1.2-unsigned.ipa release-assets/SHA256SUMS.txt
+          gh release edit v1.2 --repo "$GITHUB_REPOSITORY" --draft=false --latest
