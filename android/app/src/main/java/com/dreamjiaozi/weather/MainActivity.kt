@@ -205,22 +205,22 @@ private fun WeatherScreen(activity: ComponentActivity) {
         val systemGestures = WindowInsets.systemGestures.asPaddingValues()
         val mandatoryGestures = WindowInsets.mandatorySystemGestures.asPaddingValues()
         val tappable = WindowInsets.tappableElement.asPaddingValues()
-        // Preserve the immersive sky outside the viewport, but never let text
-        // or cards enter any bottom area the device reserves for system controls.
-        // OEMs report that area through different overlapping inset types.
-        val safeContent = PaddingValues(
+        // Let the list share the full-height background, including behind
+        // gesture navigation while scrolling. Reserve the device-reported
+        // bottom area only as scrollable space after the final item.
+        val bottomClearance = maxOf(inset.calculateBottomPadding(), nav.calculateBottomPadding(),
+            systemGestures.calculateBottomPadding(), mandatoryGestures.calculateBottomPadding(),
+            tappable.calculateBottomPadding())
+        val viewportPadding = PaddingValues(
             start = maxOf(inset.calculateStartPadding(direction), nav.calculateStartPadding(direction)),
             top = inset.calculateTopPadding(),
-            end = maxOf(inset.calculateEndPadding(direction), nav.calculateEndPadding(direction)),
-            bottom = maxOf(inset.calculateBottomPadding(), nav.calculateBottomPadding(),
-                systemGestures.calculateBottomPadding(), mandatoryGestures.calculateBottomPadding(),
-                tappable.calculateBottomPadding())
+            end = maxOf(inset.calculateEndPadding(direction), nav.calculateEndPadding(direction))
         )
         val listState = rememberLazyListState()
-        Box(Modifier.fillMaxSize().padding(safeContent).clipToBounds().consumeWindowInsets(safeContent)) {
+        Box(Modifier.fillMaxSize().padding(viewportPadding).clipToBounds().consumeWindowInsets(viewportPadding)) {
         PullToRefreshBox(isRefreshing=busy,onRefresh=requestRefresh,modifier=Modifier.fillMaxSize()) {
         LazyColumn(state=listState,
-            contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,bottom=14.dp),
+            contentPadding=PaddingValues(start=18.dp,top=12.dp,end=18.dp,bottom=14.dp+bottomClearance),
             modifier=Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.testTag("qingyu-weather-viewport"),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             item {
