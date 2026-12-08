@@ -2,12 +2,13 @@ name: Build unsigned iPhone IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [ios-1.5.0-build]
     paths:
       - "Qingyu/**"
       - "QingyuWidget/**"
       - "tools/test-widget-sync.swift"
       - "tools/test-hourly-weather.swift"
+      - "tools/test-weather-metrics.swift"
       - "Qingyu.xcodeproj/**"
       - "tools/build-unsigned-ipa.sh"
       - ".github/workflows/ios-ipa.yml"
@@ -27,12 +28,16 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
       - name: Check encrypted widget credential transport
         run: |
-          xcrun swiftc Qingyu/WeatherData.swift tools/test-widget-sync.swift -o /tmp/qingyu-widget-sync
+          xcrun swiftc Qingyu/WeatherMetrics.swift Qingyu/WeatherData.swift tools/test-widget-sync.swift -o /tmp/qingyu-widget-sync
           /tmp/qingyu-widget-sync
       - name: Check hourly weather response decoding
         run: |
-          xcrun swiftc Qingyu/WeatherData.swift tools/test-hourly-weather.swift -o /tmp/qingyu-test-hourly
+          xcrun swiftc Qingyu/WeatherMetrics.swift Qingyu/WeatherData.swift tools/test-hourly-weather.swift -o /tmp/qingyu-test-hourly
           /tmp/qingyu-test-hourly
+      - name: Check metrics, missing fields and provider fallback
+        run: |
+          xcrun swiftc Qingyu/WeatherMetrics.swift tools/test-weather-metrics.swift -o /tmp/qingyu-test-metrics
+          /tmp/qingyu-test-metrics
       - name: Compile device app and package IPA
         run: bash tools/build-unsigned-ipa.sh
       - uses: actions/upload-artifact@v4

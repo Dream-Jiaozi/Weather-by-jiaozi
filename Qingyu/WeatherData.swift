@@ -2,7 +2,7 @@ import Foundation
 import Security
 import CryptoKit
 
-struct City: Identifiable, Codable, Equatable {
+struct City: Identifiable, Codable, Equatable, Sendable {
     var name: String
     var region: String
     var lat: Double
@@ -36,9 +36,10 @@ struct Forecast {
     var days: [WeatherDay]
     var source: String
     var locationKey: String? = nil
+    var metrics = WeatherMetrics()
 }
 
-struct WeatherAlert: Identifiable {
+struct WeatherAlert: Identifiable, Sendable {
     var id: String
     var title: String
     var source: String
@@ -201,8 +202,7 @@ enum WeatherAPI {
         if !k.isEmpty { return try await loadChina(city, k) }
         let value = try await fetch("api.open-meteo.com", "/v1/forecast", [
             "latitude":String(city.lat),"longitude":String(city.lon),"timezone":"Asia/Shanghai","forecast_days":"7",
-            "current":"temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day",
-            "daily":"weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max"
+            "current":MetricsDecoder.openCurrent, "daily":MetricsDecoder.openDaily
         ])
         guard let doc=value as? JSON, let n=doc.object("current"), let d=doc.object("daily"), let temp=n.number("temperature_2m") else {
             throw WeatherFailure("天气服务没有返回有效实况。")
@@ -217,7 +217,7 @@ enum WeatherAPI {
             return WeatherDay(date:dates[i],low:low,high:high,text:label.0,icon:label.1,rain:rain.indices.contains(i) ? weatherInt(rain[i]) : nil)
         }
         guard !days.isEmpty else { throw WeatherFailure("天气服务未返回逐日预报。") }
-        return Forecast(current:current,days:days,source:"Open-Meteo")
+        return Forecast(current:current,days:days,source:"Open-Meteo",metrics:MetricsDecoder.openMeteo(current:n,daily:d))
     }
     private static func validated(_ key:String) throws -> String {
         let k=key.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -292,7 +292,21 @@ enum WeatherAPI {
             let name=rawName.trimmingCharacters(in:.whitespacesAndNewlines)
             if !name.isEmpty && !names.contains(name) && name != "华风爱科" && name != "中国天气通" { names.append(name) }
         }
-        return Forecast(current:current,days:days,source:names.joined(separator:" · "),locationKey:id)
+        return Forecast(current:current,days:days,source:names.joined(separator:" · "),locationKey:id,
+                        metrics:MetricsDecoder.weatherCN(current:n,daily:d))
+    }
+    static func loadAirQualityCN(_ id: String, key: String) async throws -> AirQualityCN? {
+        guard keyIsSafe(id), !key.isEmpty else { return nil }
+        let raw = try await china("/airquality/v1/global/observations/\(id).json", key)
+        return MetricsDecoder.aqCN(raw)
+    }
+    static func loadOpenMetrics(_ city: City) async throws -> WeatherMetrics? {
+        let doc = try await fetch("api.open-meteo.com", "/v1/forecast", [
+            "latitude":String(city.lat),"longitude":String(city.lon),"timezone":"Asia/Shanghai","forecast_days":"5",
+            "current":MetricsDecoder.openCurrent, "daily":MetricsDecoder.openDaily
+        ])
+        guard let value = doc as? JSON, let n = value.object("current"), let d = value.object("daily") else { return nil }
+        return MetricsDecoder.openMeteo(current:n,daily:d)
     }
     static func loadAlerts(_ id: String, key: String) async throws -> [WeatherAlert] {
         guard keyIsSafe(id), !key.isEmpty else { return [] }

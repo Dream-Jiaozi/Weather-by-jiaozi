@@ -129,6 +129,8 @@ private struct WeatherHome: View {
     @State private var flightToken: UUID?
     @State private var sheet: Panel?
     @State private var hourlyTarget: HourlyTarget?
+    @State private var metricSelection = MetricGroup.temperature
+    @State private var detailRefreshing = false
     @State private var widgetRecipient: String?
     @State private var showWidgetGrant = false
     @State private var showWidgetCopyResult = false
@@ -157,7 +159,7 @@ private struct WeatherHome: View {
     }
 
     enum Panel: String, Identifiable {
-        case cities, sources, alerts, hourly
+        case cities, sources, alerts, hourly, metrics
         var id: String { rawValue }
     }
 
@@ -198,7 +200,7 @@ private struct WeatherHome: View {
                         }
                         hourlyButton
                         if !forecast.days.isEmpty { week(forecast.days) }
-                        metrics(forecast.current)
+                        metrics(forecast)
                     } else if loading {
                         VStack(spacing: 12) {
                             Text(city.name).font(.largeTitle)
@@ -300,6 +302,9 @@ private struct WeatherHome: View {
                     }
                 case .hourly:
                     if let hourlyTarget { HourlyDetail(city: hourlyTarget.city, key: hourlyTarget.key) }
+                case .metrics:
+                    WeatherMetricDetails(selection: $metricSelection, city: city.name, report: forecast,
+                                         fromCN: !key.isEmpty, loading: detailRefreshing)
                 case .alerts:
                     AlertPushSettings(city: city, locationKey: reportCity.map { LoadID($0, key, revision) } == LoadID(city, key, revision) && reportKey == key ? alertQuery : nil,
                                       currentAlerts: reportCity == city && reportKey == key ? (alerts ?? []) : [])
@@ -416,6 +421,12 @@ private struct WeatherHome: View {
     @State private var reportCity: City?
     @State private var reportKey: String?
 
+    private enum MetricsRefreshPart: Sendable {
+        case alerts([WeatherAlert]?)
+        case air(AirQualityCN?)
+        case supplement(WeatherMetrics?)
+    }
+
     @MainActor private func reload() async {
         let selected = city
         let selectedKey = key
@@ -435,6 +446,7 @@ private struct WeatherHome: View {
             alertQuery = nil
         }
         loading = true
+        detailRefreshing = false
         failure = nil
 
         let request = Task { @MainActor in
@@ -444,6 +456,7 @@ private struct WeatherHome: View {
                     flightToken = nil
                     flightTarget = nil
                     loading = false
+                    detailRefreshing = false
                 }
             }
             do {
@@ -455,10 +468,30 @@ private struct WeatherHome: View {
                 reportKey = selectedKey
                 alertQuery = report.locationKey
                 if let id = report.locationKey {
-                    let fresh = try? await WeatherAPI.loadAlerts(id, key: selectedKey)
-                    if !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target {
-                        alerts = fresh
-                        await LocalWeatherAlerts.deliver((fresh ?? []).map(\.localCandidate), cityName: selected.name)
+                    detailRefreshing = true
+                    await withTaskGroup(of: MetricsRefreshPart.self) { group in
+                        group.addTask { .alerts(try? await WeatherAPI.loadAlerts(id, key: selectedKey)) }
+                        group.addTask { .air(try? await WeatherAPI.loadAirQualityCN(id, key: selectedKey)) }
+                        if report.metrics.needsSupplement {
+                            group.addTask { .supplement(try? await WeatherAPI.loadOpenMetrics(selected)) }
+                        }
+                        for await part in group {
+                            guard !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target else {
+                                group.cancelAll()
+                                return
+                            }
+                            switch part {
+                            case .alerts(let fresh):
+                                alerts = fresh
+                                await LocalWeatherAlerts.deliver((fresh ?? []).map(\.localCandidate), cityName: selected.name)
+                            case .air(let fresh):
+                                forecast?.metrics.air = fresh
+                            case .supplement(let extra):
+                                if let extra, let metrics = forecast?.metrics {
+                                    forecast?.metrics = metrics.fillingGaps(from: extra)
+                                }
+                            }
+                        }
                     }
                 }
             } catch {
@@ -500,23 +533,34 @@ private struct WeatherHome: View {
         .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 5)
     }
 
-    private func metrics(_ now: WeatherNow) -> some View {
-        HStack(spacing: 9) {
-            metric("体感", now.feels.map { "\($0)°" }, "thermometer.medium")
-            metric("湿度", now.humidity.map { "\($0)%" }, "drop")
-            metric("风速", now.wind.map { "\($0) km/h" }, "wind")
+    private func metrics(_ report: Forecast) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 9), GridItem(.flexible(), spacing: 9)], spacing: 9) {
+            ForEach(MetricGroup.allCases) { group in
+                Button {
+                    metricSelection = group
+                    sheet = .metrics
+                } label: {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 6) {
+                            Image(systemName: group.icon)
+                            Text(group.rawValue)
+                            Spacer(minLength: 2)
+                            Image(systemName: "chevron.right").font(.caption2)
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.76))
+                        Text(group.summary(report, fromCN: !key.isEmpty))
+                            .font(.system(.callout, design: .rounded).weight(.semibold))
+                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(13).weatherPanel(radius: 19, snowLanding: true)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+            }
         }
-    }
-
-    private func metric(_ title: String, _ value: String?, _ icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label(title, systemImage: icon).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.76))
-            Text(value ?? "—").font(.system(.callout, design: .rounded).weight(.semibold))
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(13).weatherPanel(radius: 19, snowLanding: true)
-        .accessibilityElement(children: .combine)
     }
 
     private func week(_ days: [WeatherDay]) -> some View {

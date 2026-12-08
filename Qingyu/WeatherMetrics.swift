@@ -1,0 +1,242 @@
+import Foundation
+import CoreFoundation
+
+struct MetricReading<T: Sendable>: Sendable {
+    let value: T
+    let isOpenMeteoSupplement: Bool
+
+    init(_ value: T, supplement: Bool = false) {
+        self.value = value
+        self.isOpenMeteoSupplement = supplement
+    }
+}
+
+enum WeatherMeasure: CaseIterable, Hashable, Sendable {
+    case feelsLike, humidity, windSpeed, windDirection, windGust, visibility, pressure, uv, recentHourRain, recentDayRain
+}
+
+enum DailyMeasure: CaseIterable, Hashable, Sendable {
+    case average, precipitation, maximumUV, chance
+}
+
+struct DailyMetricReport: Sendable {
+    let date: String
+    var values: [DailyMeasure: MetricReading<Double>] = [:]
+    var sunrise: MetricReading<String>?
+    var sunset: MetricReading<String>?
+    var moon: String?
+
+    func fillingGaps(from other: DailyMetricReport) -> Self {
+        var out = self
+        for (field, reading) in other.values where out.values[field] == nil {
+            out.values[field] = .init(reading.value, supplement: true)
+        }
+        if out.sunrise == nil, let sunrise = other.sunrise { out.sunrise = .init(sunrise.value, supplement: true) }
+        if out.sunset == nil, let sunset = other.sunset { out.sunset = .init(sunset.value, supplement: true) }
+        return out
+    }
+}
+
+struct WeatherMetrics: Sendable {
+    var current: [WeatherMeasure: MetricReading<Double>] = [:]
+    var days: [DailyMetricReport] = []
+    var air: AirQualityCN?
+    var pressureName = "气压（基准未注明）"
+    var day: DailyMetricReport? { days.first }
+
+    var needsSupplement: Bool {
+        let comparable: [WeatherMeasure] = [.feelsLike, .humidity, .windSpeed, .windDirection, .windGust, .visibility, .pressure, .uv]
+        return comparable.contains { current[$0] == nil } || days.isEmpty || days.contains { day in
+            DailyMeasure.allCases.contains { day.values[$0] == nil } || day.sunrise == nil || day.sunset == nil
+        }
+    }
+
+    func fillingGaps(from other: WeatherMetrics) -> Self {
+        var out = self
+        for (field, reading) in other.current where out.current[field] == nil {
+            // Model products must not stand in for observed past precipitation.
+            guard field != .recentHourRain && field != .recentDayRain else { continue }
+            out.current[field] = .init(reading.value, supplement: true)
+            if field == .pressure { out.pressureName = other.pressureName }
+        }
+        out.days = out.days.map { original in
+            other.days.first { $0.date == original.date }.map { original.fillingGaps(from: $0) } ?? original
+        }
+        return out
+    }
+}
+
+struct AirQualityCN: Sendable {
+    var index: Int
+    var updated: String?
+    var pollutants: [String: Double]
+
+    var category: String {
+        switch index {
+        case ...50: return "优"
+        case ...100: return "良"
+        case ...150: return "轻度污染"
+        case ...200: return "中度污染"
+        case ...300: return "重度污染"
+        default: return "严重污染"
+        }
+    }
+}
+
+enum MetricsDecoder {
+    typealias JSON = [String: Any]
+    static let openCurrent = "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day,wind_direction_10m,wind_gusts_10m,visibility,surface_pressure,uv_index"
+    static let openDaily = "weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max,temperature_2m_mean,precipitation_sum,uv_index_max,sunrise,sunset"
+
+    static func openMeteo(current n: JSON, daily d: JSON) -> WeatherMetrics {
+        var x = WeatherMetrics(pressureName: "地面气压")
+        let fields: [(WeatherMeasure, String, ClosedRange<Double>, Double)] = [
+            (.feelsLike, "apparent_temperature", -150...100, 1), (.humidity, "relative_humidity_2m", 0...100, 1),
+            (.windSpeed, "wind_speed_10m", 0...800, 1), (.windDirection, "wind_direction_10m", 0...360, 1),
+            (.windGust, "wind_gusts_10m", 0...800, 1), (.visibility, "visibility", 0...1_000_000, 0.001),
+            (.pressure, "surface_pressure", 250...1150, 1), (.uv, "uv_index", 0...40, 1)
+        ]
+        for (field, key, range, scale) in fields {
+            if let v = valid(n[key], range) { x.current[field] = .init(v * scale) }
+        }
+        let dates = d["time"] as? [String] ?? []
+        let daily: [(DailyMeasure, String, ClosedRange<Double>)] = [
+            (.average, "temperature_2m_mean", -150...100), (.precipitation, "precipitation_sum", 0...5000),
+            (.maximumUV, "uv_index_max", 0...40), (.chance, "precipitation_probability_max", 0...100)
+        ]
+        x.days = dates.enumerated().map { i, date in
+            var day = DailyMetricReport(date: date)
+            for (field, key, range) in daily {
+                if let v = valid(item(d[key], i), range) { day.values[field] = .init(v) }
+            }
+            day.sunrise = displayClock(item(d["sunrise"], i)).map { .init($0) }
+            day.sunset = displayClock(item(d["sunset"], i)).map { .init($0) }
+            return day
+        }
+        return x
+    }
+
+    static func weatherCN(current n: JSON, daily d: JSON) -> WeatherMetrics {
+        var x = WeatherMetrics()
+        let wind = n["Wind"] as? JSON
+        let direction = wind?["Direction"] as? JSON
+        let gust = n["WindGust"] as? JSON
+        let precip = n["PrecipitationSummary"] as? JSON
+        let reads: [(WeatherMeasure, Double?)] = [
+            (.feelsLike, metric(n["RealFeelTemperature"], unit: .celsius, range: -150...100)),
+            (.humidity, valid(n["RelativeHumidity"], 0...100)),
+            (.windSpeed, metric(wind?["Speed"], unit: .kmph, range: 0...800)),
+            (.windDirection, valid(direction?["Degrees"], 0...360)),
+            (.windGust, metric(gust?["Speed"], unit: .kmph, range: 0...800)),
+            (.visibility, metric(n["Visibility"], unit: .km, range: 0...1000)),
+            (.pressure, metric(n["Pressure"], unit: .hPa, range: 250...1150)),
+            (.uv, valid(n["UVIndex"], 0...40)),
+            (.recentHourRain, metric(precip?["PastHour"] ?? n["Precip1hr"], unit: .mm, range: 0...2000)),
+            (.recentDayRain, metric(precip?["Past24Hours"], unit: .mm, range: 0...5000))
+        ]
+        for (field, value) in reads {
+            if let value { x.current[field] = .init(value) }
+        }
+        x.days = (d["DailyForecasts"] as? [JSON] ?? []).compactMap { row in
+            guard let dateField = row["Date"] as? String, dateField.count >= 10 else { return nil }
+            var day = DailyMetricReport(date: String(dateField.prefix(10)))
+            let temperature = row["Temperature"] as? JSON
+            let sunlight = row["Sun"] as? JSON
+            let moon = row["Moon"] as? JSON
+            let weatherDay = row["Day"] as? JSON, weatherNight = row["Night"] as? JSON
+            let dayAmt = measure(weatherDay?["TotalLiquid"], unit: .mm, range: 0...5000)
+            let nightAmt = measure(weatherNight?["TotalLiquid"], unit: .mm, range: 0...5000)
+            if let dayAmt, let nightAmt, dayAmt + nightAmt <= 5000 {
+                day.values[.precipitation] = .init(dayAmt + nightAmt)
+            }
+            if let mean = measure(temperature?["Average"], unit: .celsius, range: -150...100) {
+                day.values[.average] = .init(mean)
+            }
+            if let chance = [weatherDay, weatherNight].compactMap({ valid($0?["PrecipitationProbability"], 0...100) }).max() {
+                day.values[.chance] = .init(chance)
+            }
+            let sunshine = (row["AirAndPollen"] as? [JSON])?.first { $0["Name"] as? String == "UVIndex" }
+            day.values[.maximumUV] = valid(sunshine?["Value"], 0...40).map { .init($0) }
+            day.sunrise = displayClock(sunlight?["Rise"]).map { .init($0) }
+            day.sunset = displayClock(sunlight?["Set"]).map { .init($0) }
+            day.moon = (moon?["Phase"] as? String).flatMap { knownMoon[$0] }
+            return day
+        }
+        return x
+    }
+
+    static func aqCN(_ response: Any) -> AirQualityCN? {
+        let doc = response as? JSON ?? (response as? [JSON])?.first
+        guard let doc, let index = valid(doc["Index"], 0...500), index.rounded() == index else { return nil }
+        let keys = ["ParticulateMatter2_5":"PM2.5", "ParticulateMatter10":"PM10", "Ozone":"O₃",
+                    "NitrogenDioxide":"NO₂", "SulfurDioxide":"SO₂", "CarbonMonoxide":"CO"]
+        var pollutants: [String: Double] = [:]
+        for (field, title) in keys {
+            if let v = valid(doc[field], 0...100_000) { pollutants[title] = v }
+        }
+        let date = (doc["Date"] as? String).flatMap { text -> String? in
+            guard let time = displayClock(text) else { return nil }
+            return "\(text.prefix(10)) \(time)"
+        }
+        return AirQualityCN(index: Int(index), updated: date, pollutants: pollutants)
+    }
+
+    static func cardinal(_ degrees: Double) -> String {
+        let point = Int((degrees / 22.5).rounded()) % 16
+        let names = ["北", "北东北", "东北", "东东北", "东", "东东南", "东南", "南东南",
+                     "南", "南西南", "西南", "西西南", "西", "西西北", "西北", "北西北"]
+        return names[point] + "风"
+    }
+
+    static func estimatedMoon(_ date: Date) -> (name: String, symbol: String) {
+        // Uniform synodic-cycle approximation from UTC 2000-01-06 18:14 new moon.
+        // Use only a broad phase; never present these as astronomical event times.
+        let epoch = 947_182_440.0
+        let cycle = 29.530588853 * 86400.0
+        let raw = (date.timeIntervalSince1970 - epoch).truncatingRemainder(dividingBy: cycle) / cycle
+        let phase = raw < 0 ? raw + 1 : raw
+        let index = Int((phase * 8).rounded()) % 8
+        return (phases[index], moonIcons[index])
+    }
+
+    static let phases = ["朔月", "娥眉月", "上弦月", "盈凸月", "满月", "亏凸月", "下弦月", "残月"]
+    static let moonIcons = ["moonphase.new.moon", "moonphase.waxing.crescent", "moonphase.first.quarter",
+                            "moonphase.waxing.gibbous", "moonphase.full.moon", "moonphase.waning.gibbous",
+                            "moonphase.last.quarter", "moonphase.waning.crescent"]
+    static let knownMoon: [String: String] = [
+        "New": "朔月", "NewMoon": "朔月", "WaxingCrescent": "娥眉月", "First": "上弦月", "FirstQuarter": "上弦月",
+        "WaxingGibbous": "盈凸月", "Full": "满月", "FullMoon": "满月", "WaningGibbous": "亏凸月",
+        "Last": "下弦月", "LastQuarter": "下弦月", "ThirdQuarter": "下弦月", "WaningCrescent": "残月"
+    ]
+
+    static func displayClock(_ value: Any?) -> String? {
+        guard let str = value as? String, str.count >= 16, str.dropFirst(10).first == "T" else { return nil }
+        let time = String(str.dropFirst(11).prefix(5))
+        guard time.range(of: "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", options: .regularExpression) != nil else { return nil }
+        return time
+    }
+    private static func valid(_ value: Any?, _ range: ClosedRange<Double>) -> Double? {
+        let n: Double?
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() { n = number.doubleValue }
+        else if let string = value as? String { n = Double(string) }
+        else { n = nil }
+        guard let n, n.isFinite, range.contains(n) else { return nil }
+        return n
+    }
+    private static func item(_ raw: Any?, _ i: Int) -> Any? {
+        guard let items = raw as? [Any], items.indices.contains(i) else { return nil }
+        return items[i]
+    }
+    private enum Unit: String { case mm, celsius = "c", hPa = "hpa", km, kmph = "km/h" }
+    private static func metric(_ raw: Any?, unit: Unit, range: ClosedRange<Double>) -> Double? {
+        measure((raw as? JSON)?["Metric"], unit: unit, range: range)
+    }
+    private static func measure(_ raw: Any?, unit: Unit, range: ClosedRange<Double>) -> Double? {
+        guard let field = raw as? JSON else { return nil }
+        let supplied = (field["Unit"] as? String)?.lowercased() ?? unit.rawValue
+        if supplied == unit.rawValue || (unit == .hPa && supplied == "mb") {
+            return valid(field["Value"], range)
+        }
+        return nil
+    }
+}
