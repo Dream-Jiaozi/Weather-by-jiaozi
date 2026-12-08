@@ -4,3 +4,10 @@ xcuserdata/
 /build/
 /dist/
 /DerivedData/
+
+# Personal push provider credentials and runtime data
+*.p8
+.env
+.env.*
+*.sqlite
+*.sqlite-*
