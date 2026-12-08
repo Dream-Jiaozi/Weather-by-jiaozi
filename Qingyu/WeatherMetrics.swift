@@ -1,30 +1,33 @@
 import Foundation
 import CoreFoundation
 
-struct MetricReading<T: Sendable>: Sendable {
+struct MetricReading<T: Codable & Sendable>: Codable, Sendable {
     let value: T
     let isOpenMeteoSupplement: Bool
+    let isLocalEstimate: Bool
 
-    init(_ value: T, supplement: Bool = false) {
+    init(_ value: T, supplement: Bool = false, local: Bool = false) {
         self.value = value
         self.isOpenMeteoSupplement = supplement
+        self.isLocalEstimate = local
     }
 }
 
-enum WeatherMeasure: CaseIterable, Hashable, Sendable {
+enum WeatherMeasure: CaseIterable, Hashable, Codable, Sendable {
     case feelsLike, humidity, windSpeed, windDirection, windGust, visibility, pressure, uv, recentHourRain, recentDayRain
 }
 
-enum DailyMeasure: CaseIterable, Hashable, Sendable {
+enum DailyMeasure: CaseIterable, Hashable, Codable, Sendable {
     case average, precipitation, maximumUV, chance
 }
 
-struct DailyMetricReport: Sendable {
+struct DailyMetricReport: Codable, Sendable {
     let date: String
     var values: [DailyMeasure: MetricReading<Double>] = [:]
     var sunrise: MetricReading<String>?
     var sunset: MetricReading<String>?
     var moon: String?
+    var moonIsLocal = false
     var moonAge: Double?
     var moonRise: String?
     var moonSet: String?
@@ -40,7 +43,7 @@ struct DailyMetricReport: Sendable {
     }
 }
 
-struct WeatherMetrics: Sendable {
+struct WeatherMetrics: Codable, Sendable {
     var current: [WeatherMeasure: MetricReading<Double>] = [:]
     var days: [DailyMetricReport] = []
     var air: AirQualityCN?
@@ -69,11 +72,15 @@ struct WeatherMetrics: Sendable {
     }
 }
 
-struct AirQualityCN: Sendable {
+struct AirQualityCN: Codable, Sendable {
     var index: Int
     var updated: String?
     var pollutants: [String: Double]
     var observedAt: Date? = nil
+    var pollutantUnits: [String: String] = [:]
+    var providerDisplay: String? = nil
+    var attributions: [String] = []
+    var displayValue: String { providerDisplay.flatMap { $0.isEmpty ? nil : $0 } ?? String(index) }
 
     var category: String {
         switch index {

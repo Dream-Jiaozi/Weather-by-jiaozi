@@ -10,6 +10,7 @@ on:
       - "tools/test-hourly-weather.swift"
       - "tools/test-weather-metrics.swift"
       - "tools/test-weather-brief.swift"
+      - "tools/test-hybrid-weather.swift"
       - "Qingyu.xcodeproj/**"
       - "tools/build-unsigned-ipa.sh"
       - ".github/workflows/ios-ipa.yml"
@@ -29,11 +30,11 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
       - name: Check encrypted widget credential transport
         run: |
-          xcrun swiftc Qingyu/WeatherMetrics.swift Qingyu/WeatherData.swift tools/test-widget-sync.swift -o /tmp/qingyu-widget-sync
+          xcrun swiftc Qingyu/WeatherMetrics.swift Qingyu/HybridWeatherData.swift Qingyu/WeatherData.swift tools/test-widget-sync.swift -o /tmp/qingyu-widget-sync
           /tmp/qingyu-widget-sync
       - name: Check hourly weather response decoding
         run: |
-          xcrun swiftc Qingyu/WeatherMetrics.swift Qingyu/WeatherData.swift tools/test-hourly-weather.swift -o /tmp/qingyu-test-hourly
+          xcrun swiftc Qingyu/WeatherMetrics.swift Qingyu/HybridWeatherData.swift Qingyu/WeatherData.swift tools/test-hourly-weather.swift -o /tmp/qingyu-test-hourly
           /tmp/qingyu-test-hourly
       - name: Check metrics, missing fields and provider fallback
         run: |
@@ -43,6 +44,10 @@ jobs:
         run: |
           xcrun swiftc Qingyu/WeatherBriefPlan.swift tools/test-weather-brief.swift -o /tmp/qingyu-test-brief
           /tmp/qingyu-test-brief
+      - name: Check hybrid cache, air parsing and local astronomy
+        run: |
+          xcrun swiftc Qingyu/WeatherMetrics.swift Qingyu/HybridWeatherData.swift tools/test-hybrid-weather.swift -o /tmp/qingyu-hybrid-tests
+          /tmp/qingyu-hybrid-tests
       - name: Compile device app and package IPA
         run: bash tools/build-unsigned-ipa.sh
       - uses: actions/upload-artifact@v4

@@ -20,32 +20,7 @@ enum MetricGroup: String, CaseIterable, Identifiable {
         }
     }
 
-    func summary(_ report: Forecast, fromCN: Bool) -> String {
-        let values = report.metrics
-        switch self {
-        case .temperature:
-            return values.current[.feelsLike].map { "体感 \(metricNumber($0.value, "°", precision: 0))" }
-                ?? report.current.feels.map { "体感 \($0)°" }
-                ?? "当前 \(report.current.temp)°"
-        case .precipitation:
-            if let rain = values.day?.values[.precipitation] { return "今日预计 \(metricNumber(rain.value, " mm"))" }
-            if let visibility = values.current[.visibility] { return "能见度 \(metricNumber(visibility.value, " km"))" }
-            return "暂无数据"
-        case .wind:
-            if let speed = values.current[.windSpeed] {
-                let dir = values.current[.windDirection].map { MetricsDecoder.cardinal($0.value) + " " } ?? ""
-                return dir + metricNumber(speed.value, " km/h")
-            }
-            return "暂无数据"
-        case .air:
-            if let air = values.air { return "AQI CN \(air.index) · \(air.category)" }
-            return fromCN ? "AQI CN 暂无数据" : "AQI CN 需华风爱科"
-        case .sky:
-            if let uv = values.current[.uv] { return "紫外线 \(metricNumber(uv.value, ""))" }
-            if let uv = values.day?.values[.maximumUV] { return "今日最高 UV \(metricNumber(uv.value, ""))" }
-            return values.day?.moon ?? MetricsDecoder.estimatedMoon(Date()).name + " · 估算"
-        }
-    }
+
 }
 
 private func metricNumber(_ value: Double, _ suffix: String, precision: Int = 1) -> String {
@@ -57,17 +32,20 @@ struct WeatherMetricDetails: View {
     @Binding var selection: MetricGroup
     let city: String
     let report: Forecast?
-    let fromCN: Bool
+    let local: WeatherMetrics
+    let airSample: ModuleSnapshot<AirQualityCN>?
+    let airNote: String?
     let loading: Bool
 
-    private var data: WeatherMetrics { report?.metrics ?? WeatherMetrics() }
+    private var data: WeatherMetrics { report?.metrics ?? local }
+    private var today: DailyMetricReport? { data.days.first { $0.date == DashboardCalendar.dayKey(.now) } }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(city).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-                    if loading {
+                    if loading && selection != .air {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("正在读取补充指标").font(.footnote).foregroundStyle(.secondary)
@@ -80,8 +58,8 @@ struct WeatherMetricDetails: View {
                     case .air: air
                     case .sky: sky
                     }
-                    if let source = report?.source {
-                        Text("天气数据：\(source)。标有「Open-Meteo 补充」的指标单独取自 Open-Meteo。")
+                    if selection != .air, let source = report?.source {
+                        Text("天气数据：\(source)。日出日落和月相单独注明来源。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -117,7 +95,7 @@ struct WeatherMetricDetails: View {
             panel("当前与今日", "thermometer.medium") {
                 row("当前气温", report.map { "\($0.current.temp) °C" })
                 measurement("当前体感", data.current[.feelsLike], " °C", rawFallback: report?.current.feels.map { Double($0) })
-                measurement("今日平均气温（预报）", data.day?.values[.average], " °C")
+                measurement("今日平均气温（预报）", today?.values[.average], " °C")
                 row("今日最高 / 最低", report?.days.first.map { "\($0.high)° / \($0.low)°" })
             }
             trend("未来每日平均气温", .average, "°C")
@@ -129,8 +107,8 @@ struct WeatherMetricDetails: View {
             panel("降水", "drop") {
                 measurement("过去 1 小时降水（实况）", data.current[.recentHourRain], " mm")
                 measurement("过去 24 小时降水（实况）", data.current[.recentDayRain], " mm")
-                measurement("今日预计累计降水", data.day?.values[.precipitation], " mm")
-                measurement("今日最高降水概率", data.day?.values[.chance], "%", rawFallback: report?.days.first?.rain.map { Double($0) })
+                measurement("今日预计累计降水", today?.values[.precipitation], " mm")
+                measurement("今日最高降水概率", today?.values[.chance], "%", rawFallback: report?.days.first?.rain.map { Double($0) })
                 Text("概率表示发生降水的可能性；累计量用毫米表示。").font(.footnote).foregroundStyle(.secondary)
             }
             panel("能见度与湿度", "eye") {
@@ -157,25 +135,35 @@ struct WeatherMetricDetails: View {
 
     private var air: some View {
         panel("中国空气质量指数", "aqi.medium") {
-            if let aq = data.air {
+            if let airSample {
+                let aq = airSample.value
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("\(aq.index)").font(.system(.largeTitle, design: .rounded).weight(.semibold)).monospacedDigit()
+                    Text(aq.displayValue).font(.system(.largeTitle, design: .rounded).weight(.semibold)).monospacedDigit()
                     Text(aq.category).font(.title3.weight(.medium))
                 }.accessibilityElement(children: .combine)
                 airGauge(aq)
-                if let updated = aq.updated {
-                    Text("观测时间：\(updated)").font(.caption).foregroundStyle(.secondary)
+                Text("获取时间：\(DashboardTime.label(airSample.fetchedAt))").font(.caption).foregroundStyle(.secondary)
+                if let observed = aq.observedAt {
+                    Text("观测时间：\(DashboardTime.label(observed))").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("和风天气未提供观测时间").font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(["PM2.5", "PM10", "O₃", "NO₂", "SO₂", "CO"], id: \.self) { key in
-                    let unit = key == "CO" ? " mg/m³" : " μg/m³"
-                    row(key, aq.pollutants[key].map { metricNumber($0, unit, precision: 2) })
+                ForEach(["PM2.5", "PM10", "O₃", "NO₂", "SO₂", "CO", "NO", "NMHC"], id: \.self) { key in
+                    row(key, aq.pollutants[key].flatMap { amount in
+                        aq.pollutantUnits[key].map { metricNumber(amount, " " + $0, precision: 2) }
+                    })
                 }
-                Text("数据来源：华风爱科。").font(.footnote).foregroundStyle(.secondary)
+                Text("数据来源：和风天气 · 中国 AQI（cn-mee）").font(.footnote).foregroundStyle(.secondary)
+                ForEach(Array(aq.attributions.enumerated()), id: \.offset) { _, entry in
+                    if let url = URL(string: entry), url.scheme == "https", url.host != nil {
+                        Link(entry, destination: url).font(.footnote)
+                    } else { Text(entry).font(.footnote).foregroundStyle(.secondary) }
+                }
             } else {
                 row("AQI CN", nil)
-                Text(fromCN ? "华风爱科没有返回此地的中国 AQI，可能与区域覆盖、接口权限或网络有关。" : "切换到华风爱科可以尝试读取中国 AQI。Open-Meteo 的其他 AQI 口径不会当成中国 AQI 展示。")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
+            if let airNote { Text(airNote).font(.footnote).foregroundStyle(.secondary) }
+
         }
     }
 
@@ -197,20 +185,20 @@ struct WeatherMetricDetails: View {
     }
 
     private var sky: some View {
-        let moon = data.day?.moon
+        let moon = today?.moon
         let approx = MetricsDecoder.estimatedMoon(Date())
         let idx = moon.flatMap { MetricsDecoder.phases.firstIndex(of: $0) }
         return VStack(alignment: .leading, spacing: 14) {
             panel("日照与紫外线", "sun.max") {
                 measurement("当前紫外线指数", data.current[.uv], "")
-                measurement("今日最高紫外线指数（预报）", data.day?.values[.maximumUV], "")
-                row("日出", data.day?.sunrise?.value, data.day?.sunrise?.isOpenMeteoSupplement ?? false)
-                row("日落", data.day?.sunset?.value, data.day?.sunset?.isOpenMeteoSupplement ?? false)
+                measurement("今日最高紫外线指数（预报）", today?.values[.maximumUV], "")
+                row(today?.sunrise?.isLocalEstimate == true ? "日出（本机估算）" : "日出", today?.sunrise?.value)
+                row(today?.sunset?.isLocalEstimate == true ? "日落（本机估算）" : "日落", today?.sunset?.value)
             }
             panel("月相", "moon.stars") {
                 Label(moon ?? approx.name, systemImage: idx.map { MetricsDecoder.moonIcons[$0] } ?? approx.symbol)
                     .font(.title2.weight(.medium)).symbolRenderingMode(.hierarchical)
-                Text(moon != nil ? "数据来源：华风爱科。" : "根据朔望月周期在本机粗略估算，不代表天文精确时刻。")
+                Text(moon != nil && today?.moonIsLocal == false ? "数据来源：华风爱科。" : "根据朔望月周期在本机粗略估算，不代表天文精确时刻。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

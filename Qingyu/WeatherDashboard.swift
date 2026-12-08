@@ -10,7 +10,8 @@ struct WeatherDashboard: View {
     let alerts: [WeatherAlert]
     let hourly: HourlyWeatherReport?
     let forecastLoading: Bool
-    let weatherCN: Bool
+    let air: ModuleSnapshot<AirQualityCN>?
+    let airNote: String?
     let openAlerts: () -> Void
     let openHourly: () -> Void
     let openMetrics: (MetricGroup) -> Void
@@ -24,7 +25,7 @@ struct WeatherDashboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let first = alerts.first { warning(first) }
-            airQuality
+            QWeatherAirCard(sample: air, note: airNote) { openMetrics(.air) }
             hourlyRail
             if !report.days.isEmpty { week }
             wind
@@ -45,24 +46,6 @@ struct WeatherDashboard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private var airQuality: some View {
-        card(.air) {
-            cardHeading("空气质量 · AQI CN", icon: "aqi.medium", link: true)
-            if let aq = metrics.air {
-                Text("\(aq.index) · \(aq.category)")
-                    .font(.system(.title2, design: .rounded).weight(.semibold)).monospacedDigit()
-                DashboardAQIGauge(index: aq.index)
-                if let updated = aq.updated {
-                    Text("观测于 \(updated)").font(.caption).foregroundStyle(.white.opacity(0.76))
-                }
-            } else {
-                Text("暂无数据").font(.headline)
-                Text(weatherCN ? "当前没有中国空气质量观测。" : "切换到华风爱科可查看中国空气质量指数。")
-                    .font(.footnote).foregroundStyle(.white.opacity(0.78))
-            }
-        }
     }
 
     private struct HourItem: Identifiable {
@@ -88,12 +71,13 @@ struct WeatherDashboard: View {
         }
         var solarRows: [(Date, HourItem)] = []
         for day in metrics.days {
-            for (reading, name, icon) in [(day.sunrise?.value, "日出", "sunrise.fill"),
-                                           (day.sunset?.value, "日落", "sunset.fill")] {
-                guard let reading, let date = DashboardCalendar.solarTime(day: day.date, clock: reading, zone: DashboardCalendar.china),
+            for (reading, name, icon) in [(day.sunrise, "日出", "sunrise.fill"),
+                                           (day.sunset, "日落", "sunset.fill")] {
+                guard let reading, let date = DashboardCalendar.solarTime(day: day.date, clock: reading.value, zone: DashboardCalendar.china),
                       date > now, date <= last else { continue }
                 solarRows.append((date, HourItem(id: "\(day.date)-\(name)", title: DashboardCalendar.clock(date, zone: input.timeZone),
-                                                icon: icon, value: name, description: name, tint: .yellow)))
+                                                icon: icon, value: reading.isLocalEstimate ? name + "（估）" : name,
+                                                description: reading.isLocalEstimate ? name + "，本机估算" : name, tint: .yellow)))
             }
         }
         items += (hourRows + solarRows).sorted { $0.0 < $1.0 }.map { $0.1 }
@@ -205,7 +189,7 @@ struct WeatherDashboard: View {
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 7) {
                     Text(known ?? approx.name).font(.title2.weight(.medium))
-                    if known == nil { Text("本机近似估算").font(.footnote).foregroundStyle(.white.opacity(0.72)) }
+                    if known == nil || today?.moonIsLocal == true { Text("本机近似估算").font(.footnote).foregroundStyle(.white.opacity(0.72)) }
                     if let age = today?.moonAge { Text("月龄 \(dashboardValue(age, " 天"))").font(.subheadline) }
                     if let rise = today?.moonRise { Text("月出 \(rise)").font(.subheadline).monospacedDigit() }
                     if let set = today?.moonSet { Text("月落 \(set)").font(.subheadline).monospacedDigit() }
@@ -224,7 +208,7 @@ struct WeatherDashboard: View {
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: type.isAccessibilitySize ? 1 : 2), spacing: 10) {
             tile("日出日落", icon: "sun.horizon", group: .sky,
                  value: (today?.sunrise?.value ?? "—") + " / " + (today?.sunset?.value ?? "—"),
-                 note: "地区当地时间", fallback: today?.sunrise?.isOpenMeteoSupplement == true || today?.sunset?.isOpenMeteoSupplement == true)
+                 note: (today?.sunrise?.isLocalEstimate == true || today?.sunset?.isLocalEstimate == true) ? "本机估算 · 当地时间" : "地区当地时间", fallback: false)
             valueTile("紫外线指数", icon: "sun.max", group: .sky,
                       value: speed[.uv] ?? todayForecast[.maximumUV], unit: "",
                       note: speed[.uv] == nil ? "今日最高（预报）" : "当前")
@@ -374,10 +358,18 @@ private struct DashboardCompass: View {
 struct DashboardWarnings: View {
     @Environment(\.dismiss) private var dismiss
     let alerts: [WeatherAlert]
+    let fetchedAt: Date?
+    let error: String?
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Text("数据来源：华风爱科 · 中国天气通")
+                    if let fetchedAt { Text("检查于 \(DashboardTime.label(fetchedAt))") }
+                    if let error { Text(error).foregroundStyle(.secondary) }
+                    else if alerts.isEmpty { Text(fetchedAt == nil ? "暂无预警数据" : "没有生效中的气象预警") }
+                }
                 ForEach(alerts) { alert in
                     VStack(alignment: .leading, spacing: 8) {
                         Label(alert.title, systemImage: "exclamationmark.triangle.fill")
@@ -395,5 +387,50 @@ struct DashboardWarnings: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+struct QWeatherAirCard: View {
+    let sample: ModuleSnapshot<AirQualityCN>?
+    let note: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Label("空气质量 · AQI CN", systemImage: "aqi.medium")
+                    Spacer()
+                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                }.font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.78))
+                if let sample {
+                    Text("\(sample.value.displayValue) · \(sample.value.category)")
+                        .font(.system(.title2, design: .rounded).weight(.semibold)).monospacedDigit()
+                    DashboardAQIGauge(index: sample.value.index)
+                    Text("和风天气 · 获取于 \(DashboardTime.label(sample.fetchedAt))")
+                        .font(.caption).foregroundStyle(.white.opacity(0.76))
+                    ForEach(Array(sample.value.attributions.enumerated()), id: \.offset) { _, attribution in
+                        Text(attribution).font(.caption2).foregroundStyle(.white.opacity(0.72))
+                    }
+                } else {
+                    Text("和风天气 · 暂无数据").font(.headline)
+                }
+                if let note { Text(note).font(.footnote).foregroundStyle(.white.opacity(0.78)) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16).weatherPanel(radius: 23, snowLanding: true)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
+enum DashboardTime {
+    static func label(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = DashboardCalendar.china
+        return f.string(from: date)
     }
 }

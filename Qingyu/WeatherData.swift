@@ -11,7 +11,7 @@ struct City: Identifiable, Codable, Equatable, Sendable {
     var id: String { "\(name)|\(region)|\(lat)|\(lon)" }
 }
 
-struct WeatherNow {
+struct WeatherNow: Codable, Sendable {
     var temp: Int
     var feels: Int?
     var humidity: Int?
@@ -21,7 +21,7 @@ struct WeatherNow {
     var updated: String
 }
 
-struct WeatherDay: Identifiable {
+struct WeatherDay: Identifiable, Codable, Sendable {
     var date: String
     var low: Int
     var high: Int
@@ -31,7 +31,7 @@ struct WeatherDay: Identifiable {
     var id: String { date }
 }
 
-struct Forecast {
+struct Forecast: Codable, Sendable {
     var current: WeatherNow
     var days: [WeatherDay]
     var source: String
@@ -39,7 +39,7 @@ struct Forecast {
     var metrics = WeatherMetrics()
 }
 
-struct WeatherAlert: Identifiable, Sendable {
+struct WeatherAlert: Identifiable, Codable, Sendable {
     var id: String
     var title: String
     var source: String
@@ -165,6 +165,13 @@ enum WeatherAPI {
     ]
     static var cities: [City] { local.map { $0.0 } }
 
+    static func searchMainApp(_ query: String, key: String) async throws -> [City] {
+        if !key.isEmpty { return try await search(query, key: key) }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return Array(cities.prefix(10)) }
+        return local.filter { $0.0.name.contains(term) || $0.0.region.contains(term) || $0.1.contains(term.lowercased()) }
+            .map { $0.0 }
+    }
     static func search(_ query: String, key: String) async throws -> [City] {
         let k = try validated(key)
         let term = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
@@ -255,7 +262,7 @@ enum WeatherAPI {
         guard keyIsSafe(id), !name.isEmpty, country.isEmpty || country == "CN" else { return nil }
         return City(name:name,region:v.object("AdministrativeArea")?.string("LocalizedName") ?? "",lat:lat,lon:lon,locationKey:id)
     }
-    private static func loadChina(_ city:City, _ key:String, extended: Bool) async throws -> Forecast {
+    static func chinaLocationID(_ city: City, key: String) async throws -> String {
         var id=city.locationKey ?? ""
         if !keyIsSafe(id) {
             let coords=String(format:"%.3f,%.3f",locale:Locale(identifier:"en_US_POSIX"),city.lat,city.lon)
@@ -263,6 +270,10 @@ enum WeatherAPI {
             id=(value as? JSON).flatMap(decodeChinaCity)?.locationKey ?? ""
         }
         guard keyIsSafe(id) else { throw WeatherFailure("华风爱科无法识别该城市，请重新搜索。") }
+        return id
+    }
+    private static func loadChina(_ city: City, _ key: String, extended: Bool) async throws -> Forecast {
+        let id = try await chinaLocationID(city, key: key)
         let locationID = id
         async let nowValue = china("/currentconditions/v1/\(locationID).json", key, ["details":"true"])
         let options = ["details":"true", "metric":"true"]
@@ -509,7 +520,7 @@ enum WidgetCredentialLink {
 }
 
 /// A provider forecast point, not a past observation or a daily statistic.
-struct HourlyWeatherPoint: Identifiable, Sendable {
+struct HourlyWeatherPoint: Identifiable, Codable, Sendable {
     let time: Date
     let temperature: Double
     let feelsLike: Double?
@@ -519,7 +530,7 @@ struct HourlyWeatherPoint: Identifiable, Sendable {
     var id: Date { time }
 }
 
-struct HourlyWeatherReport: Sendable {
+struct HourlyWeatherReport: Codable, Sendable {
     let points: [HourlyWeatherPoint]
     let timeZone: TimeZone
     let source: String

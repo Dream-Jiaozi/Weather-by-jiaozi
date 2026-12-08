@@ -78,7 +78,7 @@ private struct WelcomeScreen: View {
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .accessibilityIdentifier("welcome-continue")
-                    Text("没有 API Key 也可以直接使用，默认数据源是 Open-Meteo。")
+                    Text("常规天气、预警使用中国天气；空气质量独立使用和风天气。在数据源配置各自的 Key，日照和月相不需要 Key。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -110,6 +110,48 @@ private struct WelcomeScreen: View {
     }
 }
 
+private enum HybridStores {
+    static let weather = WeatherModuleCache<Forecast>("qingyu-weathercn-forecast-v1")
+    static let alerts = WeatherModuleCache<[WeatherAlert]>("qingyu-weathercn-alerts-v1")
+    static let hours = WeatherModuleCache<HourlyWeatherReport>("qingyu-weathercn-hours-v1")
+    static let air = WeatherModuleCache<AirQualityCN>("qingyu-qweather-air-v1")
+    static let airTTL: TimeInterval = 60 * 60
+    static let airAccount = "qweather-air-api-key"
+    static let airHostKey = "qingyu-qweather-air-host"
+
+    static func airConfig() -> QWeatherConfig? {
+        QWeatherConfig(host: UserDefaults.standard.string(forKey: airHostKey) ?? "", key: WeatherKey.read(account: airAccount))
+    }
+
+    static func cacheKey(_ fields: [String]) -> String {
+        // Digest avoids storing raw credentials or city coordinates as cache keys.
+        let data = (try? JSONEncoder().encode(fields)) ?? Data()
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func withAstronomy(_ raw: WeatherMetrics, city: City, now: Date = .now) -> WeatherMetrics {
+        let today = DashboardCalendar.dayKey(now)
+        var metrics = raw
+        if !metrics.days.contains(where: { $0.date == today }) {
+            metrics.days.insert(DailyMetricReport(date: today), at: 0)
+        }
+        metrics.days = metrics.days.map { day in
+            var reading = day
+            if let sun = LocalSolar.clockTimes(day: day.date, lat: city.lat, lon: city.lon, zone: DashboardCalendar.china) {
+                reading.sunrise = .init(sun.rise, local: true)
+                reading.sunset = .init(sun.set, local: true)
+            }
+            if let noon = DashboardCalendar.solarTime(day: day.date, clock: "12:00", zone: DashboardCalendar.china) {
+                reading.moon = MetricsDecoder.estimatedMoon(noon).name
+                reading.moonIsLocal = true
+                reading.moonAge = nil; reading.moonRise = nil; reading.moonSet = nil
+            }
+            return reading
+        }
+        return metrics
+    }
+}
+
 private struct WeatherHome: View {
     @Binding var pendingURL: URL?
     @Environment(\.scenePhase) private var scenePhase
@@ -123,6 +165,17 @@ private struct WeatherHome: View {
     private var city: City { (usesLocation ? positioning.city : nil) ?? savedCity }
     private var showingLocation: Bool { usesLocation && positioning.city != nil }
     @State private var key = WeatherKey.read()
+    @State private var qWeather = HybridStores.airConfig()
+    @State private var airRecord: ModuleSnapshot<AirQualityCN>?
+    @State private var airRecordScope: String?
+    @State private var airError: String?
+    @State private var airFlight: Task<Void, Never>?
+    @State private var airFlightScope: String?
+    @State private var airToken: UUID?
+    @State private var airLoading = false
+    @State private var forecastFetchedAt: Date?
+    @State private var warningsFetchedAt: Date?
+    @State private var warningsError: String?
     @State private var forecast: Forecast?
     @State private var failure: String?
     @State private var loading = true
@@ -169,6 +222,24 @@ private struct WeatherHome: View {
         var id: String { rawValue }
     }
 
+    private var airScope: String? {
+        guard let qWeather, let pair = QWeatherConfig.coordinates(lat: city.lat, lon: city.lon) else { return nil }
+        return HybridStores.cacheKey([city.name, city.region, pair, qWeather.host, qWeather.key])
+    }
+
+    private var selectedAir: ModuleSnapshot<AirQualityCN>? {
+        guard let airScope, airScope == airRecordScope else { return nil }
+        return airRecord
+    }
+
+    private var airReadout: String? {
+        if qWeather == nil { return "在「更多 → 数据源」配置和风天气 API Host 和 Key。" }
+        if airScope == nil { return "当前地区坐标不可用。" }
+        if airLoading { return "正在读取和风天气空气质量…" }
+        if let airError { return selectedAir == nil ? airError : airError + " 仍显示上次数据。" }
+        return nil
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -196,29 +267,36 @@ private struct WeatherHome: View {
 
                     if let forecast {
                         WeatherDashboard(report: forecast, alerts: alerts ?? [], hourly: hourlyPreview,
-                                         forecastLoading: detailRefreshing, weatherCN: !key.isEmpty,
+                                         forecastLoading: detailRefreshing, air: selectedAir, airNote: airReadout,
                                          openAlerts: { sheet = .warnings }, openHourly: showHourly,
-                                         openMetrics: { group in metricSelection = group; sheet = .metrics })
-                    } else if loading {
-                        VStack(spacing: 12) {
-                            Text(city.name).font(.largeTitle)
-                            ProgressView("读取天气…").tint(.white)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 56)
+                                         openMetrics: openMetric)
                     } else {
-                        hourlyButton
-                    }
-
-                    HStack {
-                        Link(destination: URL(string: key.isEmpty ? "https://open-meteo.com/" : "https://platform.weathercn.com/")!) {
-                            Label("数据：\(forecast?.source ?? (key.isEmpty ? "Open-Meteo" : "华风爱科"))", systemImage: "arrow.up.right")
-                                .font(.footnote).foregroundStyle(.white.opacity(0.86))
+                        if loading && !key.isEmpty {
+                            VStack(spacing: 12) {
+                                Text(city.name).font(.largeTitle)
+                                ProgressView("读取中国天气…").tint(.white)
+                            }.frame(maxWidth: .infinity).padding(.vertical, 48)
+                        } else if key.isEmpty {
+                            Button { sheet = .sources } label: {
+                                Label("配置中国天气 API Key", systemImage: "key")
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
+                            }.buttonStyle(.plain)
+                        } else {
+                            hourlyButton
                         }
-
+                        if let alert = alerts?.first {
+                            Button { sheet = .warnings } label: {
+                                Label("\(alerts?.count ?? 1) 条气象预警 · \(alert.title)", systemImage: "exclamationmark.triangle.fill")
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
+                            }.buttonStyle(.plain)
+                        }
+                        QWeatherAirCard(sample: selectedAir, note: airReadout) { openMetric(.air) }
+                        Button { openMetric(.sky) } label: {
+                            Label("查看日出日落与月相 · 本机估算", systemImage: "sun.horizon")
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
+                        }.buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 4)
-                    if let updated = forecast?.current.updated, !updated.isEmpty {
-                        Text("实况更新于 \(updated)").font(.caption2).foregroundStyle(.white.opacity(0.72)).padding(.horizontal, 4)
-                    }
+                    sourceFooter
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 18).padding(.vertical, 14)
@@ -233,7 +311,7 @@ private struct WeatherHome: View {
                 }
             }
             .scrollBounceBehavior(.always)
-            .refreshable { await reload() }
+            .refreshable { await refreshBoth() }
             .backgroundPreferenceValue(WeatherSurfaceBounds.self) { anchors in
                 if let kind = forecast?.current.icon, ["rain", "storm", "snow"].contains(kind) {
                     GeometryReader { proxy in
@@ -303,28 +381,32 @@ private struct WeatherHome: View {
                         SavedCity.save(next)
                     }
                 case .sources:
-                    SourcePicker(key: key) { next in
-                        guard next != key else { return }
-                        savedCity.locationKey = nil
-                        key = next
-                        revision += 1
+                    SourcePicker(key: key, air: qWeather) { next, nextAir in
+                        if next != key {
+                            savedCity.locationKey = nil
+                            key = next
+                            revision += 1
+                        }
+                        qWeather = nextAir
                     }
                 case .hourly:
                     if let hourlyTarget {
                         HourlyDetail(city: hourlyTarget.city, key: hourlyTarget.key, initial: hourlyTarget.preview)
                     }
                 case .warnings:
-                    DashboardWarnings(alerts: alerts ?? [])
+                    DashboardWarnings(alerts: alerts ?? [], fetchedAt: warningsFetchedAt, error: warningsError)
                 case .metrics:
                     WeatherMetricDetails(selection: $metricSelection, city: city.name, report: forecast,
-                                         fromCN: !key.isEmpty, loading: detailRefreshing)
+                                         local: HybridStores.withAstronomy(WeatherMetrics(), city: city),
+                                         airSample: selectedAir, airNote: airReadout, loading: detailRefreshing)
                 case .alerts:
-                    AlertPushSettings(city: city, locationKey: reportCity.map { LoadID($0, key, revision) } == LoadID(city, key, revision) && reportKey == key ? alertQuery : nil,
+                    AlertPushSettings(city: city, locationKey: reportCity == city && reportKey == key ? alertQuery : nil,
                                       currentAlerts: reportCity == city && reportKey == key ? (alerts ?? []) : [],
                                       rescheduleBriefs: rescheduleBriefs)
                 }
             }
             .task(id: LoadID(city, key, revision)) { await reload() }
+            .task(id: airScope) { await reloadAir() }
             .onAppear {
                 if usesLocation { positioning.refresh(ask: true) }
                 push.renew()
@@ -385,7 +467,7 @@ private struct WeatherHome: View {
                     usesLocation = true
                     positioning.refresh(ask: true, force: true)
                 } label: { Label("使用当前位置", systemImage: "location.fill") }
-                Button { Task { await reload() } } label: { Label("刷新天气", systemImage: "arrow.clockwise") }
+                Button { Task { await refreshBoth() } } label: { Label("刷新天气", systemImage: "arrow.clockwise") }
                     .disabled(loading)
                 Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
                 Button { sheet = .alerts } label: { Label("通知与预警", systemImage: "bell") }
@@ -477,103 +559,184 @@ private struct WeatherHome: View {
     @State private var reportKey: String?
 
     private enum MetricsRefreshPart: Sendable {
-        case alerts([WeatherAlert]?)
-        case air(AirQualityCN?)
-        case supplement(WeatherMetrics?)
+        case alerts([WeatherAlert]?, String?)
+        case weather(Forecast?, String?)
         case hours(HourlyWeatherReport?)
+    }
+
+    private func openMetric(_ group: MetricGroup) {
+        metricSelection = group
+        sheet = .metrics
+    }
+
+    private var sourceFooter: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Link(destination: URL(string: "https://platform.weathercn.com/")!) {
+                Label("天气：\(forecast?.source ?? "华风爱科 · 中国天气通")", systemImage: "arrow.up.right")
+            }
+            if let time = forecastFetchedAt { Text("天气获取于 \(DashboardTime.label(time))") }
+            if let updated = forecast?.current.updated, !updated.isEmpty { Text("天气实况观测于 \(updated)") }
+            Text("气象预警：华风爱科 · 中国天气通")
+            if let time = warningsFetchedAt { Text("预警检查于 \(DashboardTime.label(time))") }
+            if let warningsError { Text(warningsError) }
+            if !key.isEmpty && (warningsFetchedAt == nil || !(alerts ?? []).isEmpty) {
+                Button("查看预警详情") { sheet = .warnings }
+            }
+            Link("空气质量：和风天气", destination: URL(string: "https://www.qweather.com/")!)
+            if let time = selectedAir?.fetchedAt { Text("空气质量获取于 \(DashboardTime.label(time))") }
+            Text("日出日落与月相：本机估算")
+        }
+        .font(.footnote).foregroundStyle(.white.opacity(0.82)).padding(.horizontal, 4)
     }
 
     @MainActor private func rescheduleBriefs() {
         let selected = city
         let matching = reportCity.map { LoadID($0, reportKey ?? "", 0) } == LoadID(selected, key, 0)
-        WeatherBriefNotifications.replace(city: selected, hourly: matching ? hourlyPreview : nil,
-                                          air: matching ? forecast?.metrics.air : nil)
+        WeatherBriefNotifications.replace(city: selected, hourly: matching ? hourlyPreview : nil, air: selectedAir?.value)
+    }
+
+    @MainActor private func refreshBoth() async {
+        async let weather: Void = reload()
+        async let air: Void = reloadAir()
+        _ = await (weather, air)
+    }
+
+    @MainActor private func reloadAir() async {
+        let selected = city
+        guard let config = qWeather, let scope = airScope else {
+            airFlight?.cancel()
+            airToken = nil; airFlightScope = nil; airFlight = nil
+            airRecord = nil; airRecordScope = nil; airError = nil; airLoading = false
+            return
+        }
+        if let airFlight, airFlightScope == scope { await airFlight.value; return }
+        airFlight?.cancel()
+        let token = UUID()
+        airToken = token; airFlightScope = scope
+        if airRecordScope != scope { airRecord = nil }
+        airRecordScope = scope; airError = nil
+        let task = Task { @MainActor in
+            defer {
+                if airToken == token {
+                    airFlight = nil; airFlightScope = nil; airToken = nil; airLoading = false
+                }
+            }
+            let cached = await HybridStores.air.read(scope)
+            guard !Task.isCancelled, airToken == token, airScope == scope else { return }
+            airRecord = cached
+            if cached?.fresh(at: .now, ttl: HybridStores.airTTL) == true { return }
+            airLoading = true
+            do {
+                let value = try await QWeatherAir.fetch(config: config, lat: selected.lat, lon: selected.lon)
+                try Task.checkCancellation()
+                let stored = await HybridStores.air.write(scope, value: value)
+                guard airToken == token, airScope == scope else { return }
+                airRecord = stored; airError = nil
+                rescheduleBriefs()
+            } catch {
+                guard !Task.isCancelled, airToken == token, airScope == scope else { return }
+                airError = message(error)
+            }
+        }
+        airFlight = task
+        await task.value
     }
 
     @MainActor private func reload() async {
         let selected = city
         let selectedKey = key
         let target = LoadID(selected, selectedKey, revision)
-        if let flight, flightTarget == target {
-            await flight.value
-            return
-        }
-
+        if let flight, flightTarget == target { await flight.value; return }
         flight?.cancel()
         let token = UUID()
-        flightToken = token
-        flightTarget = target
+        flightToken = token; flightTarget = target
         if reportCity.map({ LoadID($0, reportKey ?? "", 0) }) != LoadID(selected, selectedKey, 0) {
-            forecast = nil
-            alerts = nil
-            alertQuery = nil
-            hourlyPreview = nil
+            forecast = nil; alerts = nil; alertQuery = nil; hourlyPreview = nil
+            forecastFetchedAt = nil; warningsFetchedAt = nil
             if reportCity != nil { rescheduleBriefs() }
         }
-        loading = true
-        detailRefreshing = false
-        failure = nil
-
+        reportCity = selected; reportKey = selectedKey
+        failure = nil; warningsError = nil
+        guard !selectedKey.isEmpty else {
+            flight = nil; flightToken = nil; flightTarget = nil
+            loading = false; detailRefreshing = false
+            return
+        }
+        loading = true; detailRefreshing = true
+        let storeKey = HybridStores.cacheKey([selected.id, selectedKey])
         let request = Task { @MainActor in
             defer {
                 if flightToken == token {
-                    flight = nil
-                    flightToken = nil
-                    flightTarget = nil
-                    loading = false
-                    detailRefreshing = false
+                    flight = nil; flightToken = nil; flightTarget = nil
+                    loading = false; detailRefreshing = false
                     if !Task.isCancelled { rescheduleBriefs() }
                 }
             }
-            do {
-                let report = try await WeatherAPI.load(selected, key: selectedKey, extended: true)
-                try Task.checkCancellation()
-                guard flightToken == token, LoadID(city, key, revision) == target else { return }
-                forecast = report
-                reportCity = selected
-                reportKey = selectedKey
-                alertQuery = report.locationKey
-                detailRefreshing = true
-                var selectedForHourly = selected
-                selectedForHourly.locationKey = report.locationKey
-                let hourlyCity = selectedForHourly
-                await withTaskGroup(of: MetricsRefreshPart.self) { group in
-                    group.addTask {
-                        if let primary = try? await WeatherAPI.loadHourly(hourlyCity, key: selectedKey) { return .hours(primary) }
-                        guard !selectedKey.isEmpty, !Task.isCancelled else { return .hours(nil) }
-                        return .hours(try? await WeatherAPI.loadHourly(hourlyCity, key: ""))
-                    }
-                    if let id = report.locationKey {
-                        group.addTask { .alerts(try? await WeatherAPI.loadAlerts(id, key: selectedKey)) }
-                        group.addTask { .air(try? await WeatherAPI.loadAirQualityCN(id, key: selectedKey)) }
-                        if report.metrics.needsSupplement {
-                            let days = report.days.count
-                            group.addTask { .supplement(try? await WeatherAPI.loadOpenMetrics(selected, days: days)) }
+            func applies() -> Bool { !Task.isCancelled && flightToken == token && LoadID(city, key, revision) == target }
+            async let cachedForecast = HybridStores.weather.read(storeKey, maxAge: 12 * 3600)
+            async let cachedWarnings = HybridStores.alerts.read(storeKey, maxAge: 2 * 3600)
+            async let cachedHours = HybridStores.hours.read(storeKey, maxAge: 12 * 3600)
+            let (lastForecast, lastWarnings, lastHours) = await (cachedForecast, cachedWarnings, cachedHours)
+            guard applies() else { return }
+            if var snapshot = lastForecast?.value {
+                snapshot.metrics = HybridStores.withAstronomy(snapshot.metrics, city: selected)
+                forecast = snapshot; forecastFetchedAt = lastForecast?.fetchedAt
+            }
+            if let lastWarnings {
+                alerts = lastWarnings.value.filter { $0.expiresAt.map { $0 > .now } ?? true }
+                warningsFetchedAt = lastWarnings.fetchedAt
+            } else { alerts = nil; warningsFetchedAt = nil }
+            hourlyPreview = lastHours?.value
+            let location: String
+            do { location = try await WeatherAPI.chinaLocationID(selected, key: selectedKey) }
+            catch {
+                guard applies() else { return }
+                failure = message(error); warningsError = "气象预警无法更新：" + message(error)
+                return
+            }
+            guard applies() else { return }
+            alertQuery = location
+            var resolved = selected
+            resolved.locationKey = location
+            let requestCity = resolved
+            await withTaskGroup(of: MetricsRefreshPart.self) { group in
+                group.addTask {
+                    do { return .weather(try await WeatherAPI.load(requestCity, key: selectedKey, extended: true), nil) }
+                    catch { return .weather(nil, message(error)) }
+                }
+                group.addTask {
+                    do { return .alerts(try await WeatherAPI.loadAlerts(location, key: selectedKey), nil) }
+                    catch { return .alerts(nil, message(error)) }
+                }
+                group.addTask { .hours(try? await WeatherAPI.loadHourly(requestCity, key: selectedKey)) }
+                for await item in group {
+                    guard applies() else { group.cancelAll(); return }
+                    switch item {
+                    case .weather(let value, let error):
+                        if var report = value {
+                            let now = Date.now
+                            let raw = report
+                            report.metrics = HybridStores.withAstronomy(report.metrics, city: selected, now: now)
+                            forecast = report; forecastFetchedAt = now; failure = nil
+                            _ = await HybridStores.weather.write(storeKey, value: raw, now: now)
+                        } else {
+                            failure = error
                         }
-                    }
-                    for await part in group {
-                        guard !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target else {
-                            group.cancelAll()
-                            return
-                        }
-                        switch part {
-                        case .alerts(let fresh):
-                            alerts = fresh
-                            await LocalWeatherAlerts.deliver((fresh ?? []).map(\.localCandidate), cityName: selected.name)
-                        case .air(let fresh):
-                            forecast?.metrics.air = fresh
-                        case .supplement(let extra):
-                            if let extra, let metrics = forecast?.metrics {
-                                forecast?.metrics = metrics.fillingGaps(from: extra)
-                            }
-                        case .hours(let hours):
-                            if let hours { hourlyPreview = hours }
+                        if applies() { loading = false }
+                    case .alerts(let next, let error):
+                        if let next {
+                            let now = Date.now
+                            alerts = next; warningsFetchedAt = now; warningsError = nil
+                            _ = await HybridStores.alerts.write(storeKey, value: next, now: now)
+                            if applies() { await LocalWeatherAlerts.deliver(next.map(\.localCandidate), cityName: selected.name) }
+                        } else { warningsError = error.map { "气象预警未能更新：" + $0 } }
+                    case .hours(let next):
+                        if let next {
+                            hourlyPreview = next
+                            _ = await HybridStores.hours.write(storeKey, value: next)
                         }
                     }
                 }
-            } catch {
-                guard !Task.isCancelled, flightToken == token, LoadID(city, key, revision) == target else { return }
-                failure = message(error)
             }
         }
         flight = request
@@ -651,7 +814,7 @@ private struct CityPicker: View {
                 isSearching = true
                 do {
                     try await Task.sleep(for: .milliseconds(300))
-                    let found = try await WeatherAPI.search(term, key: key)
+                    let found = try await WeatherAPI.searchMainApp(term, key: key)
                     try Task.checkCancellation()
                     matches = found
                     isSearching = false
@@ -686,56 +849,74 @@ private struct CityPicker: View {
 }
 
 private struct SourcePicker: View {
-    let onSave: (String) -> Void
+    let onSave: (String, QWeatherConfig?) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var isHuafeng: Bool
-    @State private var draft: String
+    @State private var weatherKey: String
+    @State private var host: String
+    @State private var airKey: String
     @State private var error: String?
 
-    init(key: String, onSave: @escaping (String) -> Void) {
+    init(key: String, air: QWeatherConfig?, onSave: @escaping (String, QWeatherConfig?) -> Void) {
         self.onSave = onSave
-        _isHuafeng = State(initialValue: !key.isEmpty)
-        _draft = State(initialValue: key)
+        _weatherKey = State(initialValue: key)
+        _host = State(initialValue: air?.host ?? "")
+        _airKey = State(initialValue: air?.key ?? "")
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("服务") {
-                    Picker("数据源", selection: $isHuafeng) {
-                        Text("Open-Meteo（免密钥）").tag(false)
-                        Text("华风爱科").tag(true)
-                    }
-                    .pickerStyle(.inline)
+                Section("天气与预警 · 中国天气") {
+                    SecureField("华风爱科 OpenAPI Key", text: $weatherKey)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Text("用于城市检索、实况、预报和气象预警。留空可单独使用空气质量和本机日月数据。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Link("华风爱科开发平台", destination: URL(string: "https://platform.weathercn.com/")!)
                 }
-                if isHuafeng {
-                    Section("华风爱科标准 OpenAPI") {
-                        SecureField("OpenAPI Key", text: $draft)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Text("Key 加密保存在这台设备的钥匙串，不会内置到安装包。").font(.footnote).foregroundStyle(.secondary)
-                        Link("查看华风爱科文档", destination: URL(string: "https://platform.weathercn.com/doc/api/")!)
-                    }
+                Section("空气质量 · 和风天气") {
+                    TextField("API Host", text: $host)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("和风天气 API Key", text: $airKey)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Text("填写你的和风天气控制台专属 *.qweatherapi.com 主机名。仅发送保留两位小数的地区坐标。每个城市只在空气质量缓存达到 60 分钟后重新获取。清空两项可停用。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Link("和风天气开发者控制台", destination: URL(string: "https://console.qweather.com/")!)
+                }
+                Section {
+                    Text("两个 Key 分开存入本机钥匙串，不内置进安装包。日出、日落和月相由本机估算，不调用天文接口。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
-            .navigationTitle("天气数据源")
+            .navigationTitle("混合数据源")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        let clean = isHuafeng ? draft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                        if isHuafeng && (!(4...256).contains(clean.count) || clean.contains(where: \.isWhitespace)) {
-                            error = "请填写有效的华风爱科 OpenAPI Key。"
-                            return
-                        }
-                        guard WeatherKey.save(clean) else { error = "钥匙串保存失败，请重试。"; return }
-                        onSave(clean)
-                        dismiss()
-                    }.fontWeight(.semibold)
-                }
+                ToolbarItem(placement: .confirmationAction) { Button("保存", action: save).fontWeight(.semibold) }
             }
         }
+    }
+
+    private func save() {
+        let cn = weatherKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cn.isEmpty && (!(4...256).contains(cn.count) || cn.contains(where: \.isWhitespace)) {
+            error = "请填写有效的华风爱科 OpenAPI Key。"; return
+        }
+        let hasAir = !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  || !airKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let config = hasAir ? QWeatherConfig(host: host, key: airKey) : nil
+        if hasAir && config == nil {
+            error = "请同时填写和风天气专属 API Host 与有效的 Key。"; return
+        }
+        let prior = WeatherKey.read()
+        guard WeatherKey.save(cn) else { error = "无法保存华风爱科 Key。"; return }
+        guard WeatherKey.save(config?.key ?? "", account: HybridStores.airAccount) else {
+            _ = WeatherKey.save(prior)
+            error = "无法保存和风天气 Key。"; return
+        }
+        UserDefaults.standard.set(config?.host, forKey: HybridStores.airHostKey)
+        onSave(cn, config)
+        dismiss()
     }
 }
 
@@ -1255,14 +1436,8 @@ private struct HourlyDetail: View {
             if report != nil && revision == 0 { return }
             problem = nil
             do {
-                let result: HourlyWeatherReport
-                do {
-                    result = try await WeatherAPI.loadHourly(city, key: key)
-                } catch {
-                    try Task.checkCancellation()
-                    if key.isEmpty { throw error }
-                    result = try await WeatherAPI.loadHourly(city, key: "")
-                }
+                guard !key.isEmpty else { problem = "请先配置华风爱科 OpenAPI Key。"; return }
+                let result = try await WeatherAPI.loadHourly(city, key: key)
                 try Task.checkCancellation()
                 report = result
             } catch {
