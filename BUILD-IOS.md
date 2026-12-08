@@ -1,6 +1,6 @@
 # 晴屿天气 · iOS
 
-原生 SwiftUI 版，最低 iOS 17。使用 Xcode 26 或更新版本构建后，iOS 26 及以上使用系统 Liquid Glass 导航控件与刷新按钮；旧系统使用普通材质。默认西宁，支持城市搜索、天气实况、体感、湿度、风速和逐日预报。不申请定位权限。
+原生 SwiftUI 版，最低 iOS 17。使用 Xcode 26 或更新版本构建后，iOS 26 及以上使用系统 Liquid Glass 导航控件与刷新按钮；旧系统使用普通材质。支持当前位置和手动搜城市、天气实况、体感、湿度、风速和逐日预报。仅申请使用 App 期间的定位权限。
 
 ## 天气数据
 
@@ -26,4 +26,9 @@ bash tools/build-unsigned-ipa.sh
 2. 打开 Actions → Build unsigned iPhone IPA → Run workflow。私有仓库的 macOS 构建可能计入账号额度，先检查自己的 Actions 配额。
 3. 成功后下载 Artifacts → Qingyu-unsigned-ipa，解压得到 `Qingyu-unsigned.ipa`。按你自己的方式在本地签名安装；不需要向此项目提交 Apple 登录或证书。
 
-此版本未在 macOS/Xcode 或 iPhone 上编译、运行或签名验证。
+
+## iOS 1.4 小组件同步
+- 桌面和锁屏组件跟随 App 当前城市及数据源。打开 App、定位或选城市后会请求 WidgetKit 刷新；具体更新时间由 iOS 调度。没同步到选择时显示提示，不默认选择西宁。旧组件如果没有更新，删除后重新添加一次。
+- App 和 `QingyuWidget.appex` 必须由同一个团队签名，并都包含钥匙串共享组 `<App ID Prefix>.com.dreamjiaozi.qingyu.widget-sync`。这个前缀以实际签名配置为准（通常是 Team ID），不要照抄别人的 ID。App 与组件都应保留自己的默认钥匙串组，并放在共享组前面，避免影响之前保存的配置。
+- Xcode 的两个 target 已配置 `WidgetSync.entitlements`。使用自定义重签工具时，需要使用允许该共享组的签名和配置，不要删除扩展或剥掉 `keychain-access-groups`。不需要申请 App Groups。已有 APNs 能力的签名仍可使用 `Qingyu/APNs.entitlements`（同时包含共享组）。
+- 城市和天气源只存于设备本机的共享钥匙串。华风爱科 Key 不会写入小组件时间线、普通文件或安装包，组件只在查询相应天气源时读取。

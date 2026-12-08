@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "Qingyu/**"
+      - "QingyuWidget/**"
+      - "tools/test-widget-sync.swift"
       - "Qingyu.xcodeproj/**"
       - "tools/build-unsigned-ipa.sh"
       - ".github/workflows/ios-ipa.yml"
@@ -22,6 +24,10 @@ jobs:
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+      - name: Check widget city and provider model
+        run: |
+          xcrun swiftc Qingyu/WeatherData.swift tools/test-widget-sync.swift -o /tmp/qingyu-widget-sync
+          /tmp/qingyu-widget-sync
       - name: Compile device app and package IPA
         run: bash tools/build-unsigned-ipa.sh
       - uses: actions/upload-artifact@v4

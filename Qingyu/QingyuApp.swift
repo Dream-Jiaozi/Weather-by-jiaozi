@@ -2,6 +2,7 @@ import SwiftUI
 import CoreLocation
 import UIKit
 import UserNotifications
+import WidgetKit
 
 @main
 struct QingyuApp: App {
@@ -16,7 +17,8 @@ private struct WeatherHome: View {
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
     @State private var savedCity = SavedCity.load()
-    @State private var usesLocation = true
+    @State private var hasManualCity = SavedCity.hasSelection()
+    @AppStorage("follow-device-weather-location") private var usesLocation = true
     @State private var alerts: [WeatherAlert]?
     @State private var alertQuery: String?
     private var city: City { (usesLocation ? positioning.city : nil) ?? savedCity }
@@ -30,6 +32,17 @@ private struct WeatherHome: View {
     @State private var flightTarget: LoadID?
     @State private var flightToken: UUID?
     @State private var sheet: Panel?
+    private var widgetSelection: WidgetWeatherSelection? {
+        // Do not send the app's first-launch demo city to the widget.
+        guard showingLocation || hasManualCity else { return nil }
+        return WidgetWeatherSelection(city: city, key: key)
+    }
+
+    @MainActor private func syncWidget() {
+        if WidgetWeatherSync.publish(widgetSelection) {
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetWeatherSync.kind)
+        }
+    }
 
     enum Panel: String, Identifiable {
         case cities, sources, alerts
@@ -125,17 +138,14 @@ private struct WeatherHome: View {
                     }) { next in
                         usesLocation = false
                         savedCity = next
-                        // Only manually selected cities from the default provider are saved.
-                        if key.isEmpty { SavedCity.save(next) }
+                        hasManualCity = true
+                        // Persist the explicit choice without WeatherCN's provider-specific identifier.
+                        SavedCity.save(next)
                     }
                 case .sources:
                     SourcePicker(key: key) { next in
                         guard next != key else { return }
-                        if next.isEmpty != key.isEmpty {
-                            savedCity = key.isEmpty
-                                ? City(name: savedCity.name, region: savedCity.region, lat: savedCity.lat, lon: savedCity.lon)
-                                : SavedCity.load()
-                        }
+                        savedCity.locationKey = nil
                         key = next
                         revision += 1
                     }
@@ -146,11 +156,14 @@ private struct WeatherHome: View {
             .task(id: LoadID(city, key, revision)) { await reload() }
             .onAppear {
                 if usesLocation { positioning.refresh(ask: true) }
+                syncWidget()
                 push.renew()
             }
+            .onChange(of: widgetSelection) { _, _ in syncWidget() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     if usesLocation { positioning.refresh() }
+                    syncWidget()
                     push.renew()
                 }
             }
@@ -161,7 +174,8 @@ private struct WeatherHome: View {
                       let chosen = WeatherAPI.cities.first(where: { $0.name == name }) else { return }
                 usesLocation = false
                 savedCity = chosen
-                if key.isEmpty { SavedCity.save(chosen) }
+                hasManualCity = true
+                SavedCity.save(chosen)
                 revision += 1
             }
         }
@@ -494,6 +508,11 @@ private struct SourcePicker: View {
 }
 
 private enum SavedCity {
+    static func hasSelection() -> Bool {
+        UserDefaults.standard.data(forKey: "preferred-city")
+            .flatMap { try? JSONDecoder().decode(City.self, from: $0) } != nil
+    }
+
     static func load() -> City {
         guard let data = UserDefaults.standard.data(forKey: "preferred-city"),
               let city = try? JSONDecoder().decode(City.self, from: data) else { return WeatherAPI.cities[0] }

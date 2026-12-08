@@ -362,3 +362,120 @@ enum WeatherAPI {
         }
     }
 }
+
+/// One device-local keychain record lets the app and its signed widget read the
+/// same selection atomically. It is not written to preferences, URLs, or logs.
+struct WidgetWeatherSelection: Codable, Equatable {
+    private static let schema = 1
+    let version: Int
+    let name: String
+    let region: String
+    let latitude: Double
+    let longitude: Double
+    let key: String
+
+    init?(city: City, key: String) {
+        let name = city.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 100, city.region.count <= 150,
+              city.lat.isFinite, city.lon.isFinite, abs(city.lat) <= 90, abs(city.lon) <= 180,
+              clean.isEmpty || ((4...256).contains(clean.count) && !clean.contains(where: \.isWhitespace)) else { return nil }
+        self.version = Self.schema
+        self.name = name
+        self.region = city.region
+        self.latitude = city.lat
+        self.longitude = city.lon
+        self.key = clean
+    }
+
+    var city: City { City(name: name, region: region, lat: latitude, lon: longitude) }
+    var provider: String { key.isEmpty ? "Open-Meteo" : "华风爱科" }
+
+    static func decode(_ data: Data) -> Self? {
+        guard data.count <= 4096,
+              let wire = try? JSONDecoder().decode(Self.self, from: data), wire.version == schema else { return nil }
+        return Self(city: wire.city, key: wire.key)
+    }
+}
+
+enum WidgetWeatherSync {
+    static let kind = "QingyuWeatherWidget"
+    private static let suffix = "com.dreamjiaozi.qingyu.widget-sync"
+    enum ReadResult {
+        case available(WidgetWeatherSelection)
+        case notConfigured
+        case keychainUnavailable
+    }
+
+    private static func identityQuery() -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "qingyu") + ".widget-signing-prefix",
+            kSecAttrAccount as String: "local-prefix-probe"
+        ]
+    }
+
+    /// Read the actual signed App ID prefix, which can differ from the team ID
+    /// for legacy profiles or change when the owner signs a downloaded build.
+    private static func keychainQuery() -> [String: Any]? {
+        let identity = identityQuery()
+        var read = identity
+        read[kSecReturnAttributes as String] = true
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        var status = SecItemCopyMatching(read as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            var probe = identity
+            probe[kSecValueData as String] = Data([1])
+            probe[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let added = SecItemAdd(probe as CFDictionary, nil)
+            guard added == errSecSuccess || added == errSecDuplicateItem else { return nil }
+            status = SecItemCopyMatching(read as CFDictionary, &result)
+        }
+        guard status == errSecSuccess,
+              let attributes = result as? [String: Any],
+              let privateGroup = attributes[kSecAttrAccessGroup as String] as? String,
+              let dot = privateGroup.firstIndex(of: "."), dot != privateGroup.startIndex else { return nil }
+        let prefix = String(privateGroup[..<dot])
+        guard prefix.count <= 32, prefix.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) }) else { return nil }
+        return [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: suffix,
+            kSecAttrAccount as String: "active-city-and-source-v1",
+            kSecAttrAccessGroup as String: prefix + "." + suffix,
+            kSecAttrSynchronizable as String: false
+        ]
+    }
+
+    static func read() -> ReadResult {
+        guard var query = keychainQuery() else { return .keychainUnavailable }
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        switch SecItemCopyMatching(query as CFDictionary, &result) {
+        case errSecSuccess:
+            guard let data = result as? Data, let record = WidgetWeatherSelection.decode(data) else { return .notConfigured }
+            return .available(record)
+        case errSecItemNotFound: return .notConfigured
+        default: return .keychainUnavailable
+        }
+    }
+
+    /// Returns true only when a new selection was committed or the old one removed.
+    static func publish(_ selection: WidgetWeatherSelection?) -> Bool {
+        let prior = read()
+        if case .available(let existing) = prior, existing == selection { return false }
+        guard let query = keychainQuery() else { return false }
+        guard let selection else { return SecItemDelete(query as CFDictionary) == errSecSuccess }
+        guard let data = try? JSONEncoder().encode(selection) else { return false }
+        let update = [kSecValueData as String: data] as CFDictionary
+        let status = SecItemUpdate(query as CFDictionary, update)
+        if status == errSecSuccess { return true }
+        if status != errSecItemNotFound { return false }
+        var insert = query
+        insert[kSecValueData as String] = data
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        if SecItemAdd(insert as CFDictionary, nil) == errSecSuccess { return true }
+        return SecItemUpdate(query as CFDictionary, update) == errSecSuccess
+    }
+}
