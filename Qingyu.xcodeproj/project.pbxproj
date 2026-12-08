@@ -29,6 +29,31 @@
 			"path" = "PrivacyInfo.xcprivacy";
 			"sourceTree" = "<group>";
 		};
+		"645C3331251A42AD479AF13F" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "QingyuWeatherWidget.swift";
+			"sourceTree" = "<group>";
+		};
+		"4CF6166A68A9CB738F0EC87B" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "text.plist.xml";
+			"path" = "Info.plist";
+			"sourceTree" = "<group>";
+		};
+		"F76FA9A83577B45DB876F024" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "text.plist.xml";
+			"path" = "Info.plist";
+			"sourceTree" = "<group>";
+		};
+		"6BE89B8381D64EE7618FDBA2" = {
+			"isa" = "PBXFileReference";
+			"explicitFileType" = "wrapper.app-extension";
+			"includeInIndex" = 0;
+			"path" = "QingyuWidget.appex";
+			"sourceTree" = "BUILT_PRODUCTS_DIR";
+		};
 		"A172CEDCAE47474B615C54D5" = {
 			"isa" = "PBXFileReference";
 			"explicitFileType" = "wrapper.application";
@@ -70,33 +95,104 @@
 			"files" = ();
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
+		"B06B1167A1905B8FB120D399" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "6BE89B8381D64EE7618FDBA2";
+			"settings" = {
+				"ATTRIBUTES" = ("RemoveHeadersOnCopy");
+			};
+		};
+		"8A1EED22144C3F04485A69EE" = {
+			"isa" = "PBXCopyFilesBuildPhase";
+			"buildActionMask" = 2147483647;
+			"dstPath" = "";
+			"dstSubfolderSpec" = 13;
+			"files" = ("B06B1167A1905B8FB120D399");
+			"name" = "Embed App Extensions";
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		"6E3F612B630F7B7AB81F0066" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "645C3331251A42AD479AF13F";
+		};
+		"CF0B3AC54874CB1F996BD271" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "3A6EB0790F39AC87C94F3856";
+		};
+		"298BFCBB4EB10C217178601F" = {
+			"isa" = "PBXSourcesBuildPhase";
+			"buildActionMask" = 2147483647;
+			"files" = ("6E3F612B630F7B7AB81F0066", "CF0B3AC54874CB1F996BD271");
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		"0C3C33457D195DA8CF59BE06" = {
+			"isa" = "PBXFrameworksBuildPhase";
+			"buildActionMask" = 2147483647;
+			"files" = ();
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		"AF55B210F870493B344FE547" = {
+			"isa" = "PBXResourcesBuildPhase";
+			"buildActionMask" = 2147483647;
+			"files" = ();
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		"D587DDFA1155CD8BDF719B2B" = {
+			"isa" = "PBXGroup";
+			"children" = ("645C3331251A42AD479AF13F", "4CF6166A68A9CB738F0EC87B");
+			"path" = "QingyuWidget";
+			"sourceTree" = "<group>";
+		};
+		"875F7A420F93A74A61FAD59E" = {
+			"isa" = "PBXContainerItemProxy";
+			"containerPortal" = "244210E48437B6556980A702";
+			"proxyType" = 1;
+			"remoteGlobalIDString" = "AF28F26037B1690E0AD08158";
+			"remoteInfo" = "QingyuWidget";
+		};
+		"51769D67123EC65FECFBCE11" = {
+			"isa" = "PBXTargetDependency";
+			"target" = "AF28F26037B1690E0AD08158";
+			"targetProxy" = "875F7A420F93A74A61FAD59E";
+		};
 		"C8D2DC745BFC63C0D67231CE" = {
 			"isa" = "PBXGroup";
-			"children" = ("163602B8783240B87952E97F", "0A3E27B8CA818264D75C8D81");
+			"children" = ("163602B8783240B87952E97F", "D587DDFA1155CD8BDF719B2B", "0A3E27B8CA818264D75C8D81");
 			"sourceTree" = "<group>";
 		};
 		"163602B8783240B87952E97F" = {
 			"isa" = "PBXGroup";
-			"children" = ("D3EF7DE562F9A4A34A9A0B05", "3A6EB0790F39AC87C94F3856", "8BF729FFE074CAEE622C0292", "A4CC6BC01A927E2A78FD3BEC");
+			"children" = ("D3EF7DE562F9A4A34A9A0B05", "3A6EB0790F39AC87C94F3856", "8BF729FFE074CAEE622C0292", "A4CC6BC01A927E2A78FD3BEC", "F76FA9A83577B45DB876F024");
 			"path" = "Qingyu";
 			"sourceTree" = "<group>";
 		};
 		"0A3E27B8CA818264D75C8D81" = {
 			"isa" = "PBXGroup";
-			"children" = ("A172CEDCAE47474B615C54D5");
+			"children" = ("A172CEDCAE47474B615C54D5", "6BE89B8381D64EE7618FDBA2");
 			"name" = "Products";
 			"sourceTree" = "<group>";
 		};
 		"34A04005BCAF206EEC990BD9" = {
 			"isa" = "PBXNativeTarget";
 			"buildConfigurationList" = "A1C421DAD96DFF096646A753";
-			"buildPhases" = ("878A52FC5FF6A57D50B7B870", "E2AA269EB967A8853A258BFA", "41D311A605520FC7B8B9A980");
+			"buildPhases" = ("878A52FC5FF6A57D50B7B870", "E2AA269EB967A8853A258BFA", "41D311A605520FC7B8B9A980", "8A1EED22144C3F04485A69EE");
 			"buildRules" = ();
-			"dependencies" = ();
+			"dependencies" = ("51769D67123EC65FECFBCE11");
 			"name" = "Qingyu";
 			"productName" = "Qingyu";
 			"productReference" = "A172CEDCAE47474B615C54D5";
 			"productType" = "com.apple.product-type.application";
+		};
+		"AF28F26037B1690E0AD08158" = {
+			"isa" = "PBXNativeTarget";
+			"buildConfigurationList" = "7B18A9349BFAF1D87E77FD15";
+			"buildPhases" = ("298BFCBB4EB10C217178601F", "0C3C33457D195DA8CF59BE06", "AF55B210F870493B344FE547");
+			"buildRules" = ();
+			"dependencies" = ();
+			"name" = "QingyuWidget";
+			"productName" = "QingyuWidget";
+			"productReference" = "6BE89B8381D64EE7618FDBA2";
+			"productType" = "com.apple.product-type.app-extension";
 		};
 		"73EBF6644258C120893E685D" = {
 			"isa" = "XCBuildConfiguration";
@@ -131,15 +227,16 @@
 			"buildSettings" = {
 				"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
 				"CODE_SIGN_STYLE" = "Automatic";
-				"CURRENT_PROJECT_VERSION" = "1";
+				"CURRENT_PROJECT_VERSION" = "2";
 				"GENERATE_INFOPLIST_FILE" = "YES";
+				"INFOPLIST_FILE" = "Qingyu/Info.plist";
 				"INFOPLIST_KEY_CFBundleDisplayName" = "晴屿天气";
 				"INFOPLIST_KEY_ITSAppUsesNonExemptEncryption" = "NO";
 				"INFOPLIST_KEY_LSApplicationCategoryType" = "public.app-category.weather";
 				"INFOPLIST_KEY_UILaunchScreen_Generation" = "YES";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation" = "YES";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
-				"MARKETING_VERSION" = "1.0";
+				"MARKETING_VERSION" = "1.1";
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.dreamjiaozi.qingyu";
 				"PRODUCT_NAME" = "Qingyu";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
@@ -154,15 +251,16 @@
 			"buildSettings" = {
 				"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
 				"CODE_SIGN_STYLE" = "Automatic";
-				"CURRENT_PROJECT_VERSION" = "1";
+				"CURRENT_PROJECT_VERSION" = "2";
 				"GENERATE_INFOPLIST_FILE" = "YES";
+				"INFOPLIST_FILE" = "Qingyu/Info.plist";
 				"INFOPLIST_KEY_CFBundleDisplayName" = "晴屿天气";
 				"INFOPLIST_KEY_ITSAppUsesNonExemptEncryption" = "NO";
 				"INFOPLIST_KEY_LSApplicationCategoryType" = "public.app-category.weather";
 				"INFOPLIST_KEY_UILaunchScreen_Generation" = "YES";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation" = "YES";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
-				"MARKETING_VERSION" = "1.0";
+				"MARKETING_VERSION" = "1.1";
 				"PRODUCT_BUNDLE_IDENTIFIER" = "com.dreamjiaozi.qingyu";
 				"PRODUCT_NAME" = "Qingyu";
 				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
@@ -178,6 +276,52 @@
 			"defaultConfigurationIsVisible" = 0;
 			"defaultConfigurationName" = "Release";
 		};
+		"9AD757328FBA0087E54990FE" = {
+			"isa" = "XCBuildConfiguration";
+			"buildSettings" = {
+				"APPLICATION_EXTENSION_API_ONLY" = "YES";
+				"CODE_SIGN_STYLE" = "Automatic";
+				"CURRENT_PROJECT_VERSION" = "2";
+				"GENERATE_INFOPLIST_FILE" = "NO";
+				"INFOPLIST_FILE" = "QingyuWidget/Info.plist";
+				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
+				"MARKETING_VERSION" = "1.1";
+				"LD_RUNPATH_SEARCH_PATHS" = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.dreamjiaozi.qingyu.widget";
+				"PRODUCT_NAME" = "QingyuWidget";
+				"SKIP_INSTALL" = "YES";
+				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
+				"SWIFT_VERSION" = "5.0";
+				"TARGETED_DEVICE_FAMILY" = "1,2";
+			};
+			"name" = "Debug";
+		};
+		"D20A933185A2F18535D467E0" = {
+			"isa" = "XCBuildConfiguration";
+			"buildSettings" = {
+				"APPLICATION_EXTENSION_API_ONLY" = "YES";
+				"CODE_SIGN_STYLE" = "Automatic";
+				"CURRENT_PROJECT_VERSION" = "2";
+				"GENERATE_INFOPLIST_FILE" = "NO";
+				"INFOPLIST_FILE" = "QingyuWidget/Info.plist";
+				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
+				"MARKETING_VERSION" = "1.1";
+				"LD_RUNPATH_SEARCH_PATHS" = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.dreamjiaozi.qingyu.widget";
+				"PRODUCT_NAME" = "QingyuWidget";
+				"SKIP_INSTALL" = "YES";
+				"SUPPORTED_PLATFORMS" = "iphoneos iphonesimulator";
+				"SWIFT_VERSION" = "5.0";
+				"TARGETED_DEVICE_FAMILY" = "1,2";
+			};
+			"name" = "Release";
+		};
+		"7B18A9349BFAF1D87E77FD15" = {
+			"isa" = "XCConfigurationList";
+			"buildConfigurations" = ("9AD757328FBA0087E54990FE", "D20A933185A2F18535D467E0");
+			"defaultConfigurationIsVisible" = 0;
+			"defaultConfigurationName" = "Release";
+		};
 		"244210E48437B6556980A702" = {
 			"isa" = "PBXProject";
 			"attributes" = {
@@ -185,6 +329,9 @@
 				"LastUpgradeCheck" = 2600;
 				"TargetAttributes" = {
 					"34A04005BCAF206EEC990BD9" = {
+						"CreatedOnToolsVersion" = "26.0";
+					};
+					"AF28F26037B1690E0AD08158" = {
 						"CreatedOnToolsVersion" = "26.0";
 					};
 				};
@@ -198,7 +345,7 @@
 			"productRefGroup" = "0A3E27B8CA818264D75C8D81";
 			"projectDirPath" = "";
 			"projectRoot" = "";
-			"targets" = ("34A04005BCAF206EEC990BD9");
+			"targets" = ("34A04005BCAF206EEC990BD9", "AF28F26037B1690E0AD08158");
 		};
 	};
 	"rootObject" = "244210E48437B6556980A702";

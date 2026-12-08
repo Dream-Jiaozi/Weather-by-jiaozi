@@ -15,6 +15,10 @@ test -x "$app/Qingyu"
 test -f "$app/Info.plist"
 test -f "$app/Assets.car"
 test -f "$app/PrivacyInfo.xcprivacy"
+widget="$app/PlugIns/QingyuWidget.appex"
+test -x "$widget/QingyuWidget"
+/usr/libexec/PlistBuddy -c 'Print NSExtension:NSExtensionPointIdentifier' "$widget/Info.plist" | grep -Fx 'com.apple.widgetkit-extension'
+xcrun lipo -archs "$widget/QingyuWidget" | grep -Eq '(^|[[:space:]])arm64([[:space:]]|$)' 
 xcrun lipo -archs "$app/Qingyu" | grep -Eq '(^|[[:space:]])arm64([[:space:]]|$)'
 xcrun vtool -show-build "$app/Qingyu" | grep -Eq 'platform[[:space:]]+IOS([[:space:]]|$)'
 /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist" | grep -Fx 'com.dreamjiaozi.qingyu'

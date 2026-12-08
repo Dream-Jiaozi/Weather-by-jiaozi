@@ -15,7 +15,6 @@ private struct WeatherHome: View {
     @State private var loading = true
     @State private var revision = 0
     @State private var sheet: Panel?
-    @Environment(\.colorScheme) private var mode
 
     enum Panel: String, Identifiable {
         case cities, sources
@@ -26,16 +25,6 @@ private struct WeatherHome: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "location.circle")
-                        Text(city.region.isEmpty || city.name == city.region ? city.name : "\(city.name) · \(city.region)")
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-
-                    if loading { ProgressView().frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel("加载天气") }
-
                     if let failure {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(forecast == nil ? "暂时没取到天气" : "刷新失败，仍显示上次数据", systemImage: "exclamationmark.circle")
@@ -45,26 +34,24 @@ private struct WeatherHome: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(17)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 23))
+                        .weatherPanel(radius: 23)
                     }
 
                     if let forecast {
-                        hero(forecast.current)
-                        metrics(forecast.current)
+                        hero(forecast)
                         if !forecast.days.isEmpty { week(forecast.days) }
+                        metrics(forecast.current)
                     } else if loading {
-                        VStack(alignment: .leading, spacing: 9) {
-                            Text(city.name).font(.largeTitle.weight(.light))
-                            Text("正在读取天气…").font(.callout).foregroundStyle(.secondary)
-                        }
-                        .padding(24).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28))
+                        VStack(spacing: 12) {
+                            Text(city.name).font(.largeTitle)
+                            ProgressView("读取天气…").tint(.white)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 56)
                     }
 
                     HStack {
                         Link(destination: URL(string: key.isEmpty ? "https://open-meteo.com/" : "https://platform.weathercn.com/")!) {
                             Label("数据：\(forecast?.source ?? (key.isEmpty ? "Open-Meteo" : "华风爱科"))", systemImage: "arrow.up.right")
-                                .font(.footnote)
+                                .font(.footnote).foregroundStyle(.white.opacity(0.86))
                         }
                         Spacer()
                         Button { revision += 1 } label: {
@@ -76,12 +63,16 @@ private struct WeatherHome: View {
                     }
                     .padding(.horizontal, 4)
                 }
+                .foregroundStyle(.white)
                 .padding(.horizontal, 18).padding(.vertical, 14)
                 .frame(maxWidth: 680)
                 .frame(maxWidth: .infinity)
             }
             .background(backdrop.ignoresSafeArea())
-            .navigationTitle("晴屿天气")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .preferredColorScheme(.dark)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { sheet = .cities } label: { Label("城市",systemImage:"magnifyingglass") }
@@ -114,13 +105,55 @@ private struct WeatherHome: View {
                 }
             }
             .task(id: revision) { await reload() }
+            .onOpenURL { url in
+                guard url.scheme == "qingyuweather", url.host == "city",
+                      let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                      let name = params.first(where: { $0.name == "name" })?.value,
+                      let chosen = WeatherAPI.cities.first(where: { $0.name == name }) else { return }
+                if chosen != city {
+                    forecast = nil
+                    city = chosen
+                    if key.isEmpty { SavedCity.save(chosen) }
+                }
+                revision += 1
+            }
         }
     }
 
-    private var backdrop: LinearGradient {
-        let colors: [Color] = mode == .dark ? [Color(red: 0.10, green: 0.16, blue: 0.28), Color(red: 0.07, green: 0.10, blue: 0.17)] :
-            [Color(red: 0.86, green: 0.92, blue: 1), Color(red: 0.95, green: 0.97, blue: 1)]
-        return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+    private var backdrop: some View {
+        let theme = forecast?.current.icon ?? "cloud"
+        let sky: [Color]
+        let glow: Color
+        switch theme {
+        case "sun": sky = [Color(red:0.10,green:0.30,blue:0.63), Color(red:0.26,green:0.56,blue:0.80), Color(red:0.11,green:0.32,blue:0.55)]; glow = .orange
+        case "night": sky = [Color(red:0.03,green:0.07,blue:0.19), Color(red:0.10,green:0.18,blue:0.36), Color(red:0.05,green:0.11,blue:0.25)]; glow = .indigo
+        case "snow", "fog": sky = [Color(red:0.21,green:0.32,blue:0.49), Color(red:0.43,green:0.55,blue:0.66), Color(red:0.21,green:0.36,blue:0.48)]; glow = .white
+        case "rain", "storm": sky = [Color(red:0.09,green:0.14,blue:0.22), Color(red:0.24,green:0.33,blue:0.45), Color(red:0.13,green:0.22,blue:0.30)]; glow = .cyan
+        default: sky = [Color(red:0.15,green:0.28,blue:0.49), Color(red:0.34,green:0.51,blue:0.68), Color(red:0.15,green:0.30,blue:0.49)]; glow = .white
+        }
+        return ZStack {
+            LinearGradient(colors: sky, startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [glow.opacity(theme == "sun" ? 0.44 : 0.26), .clear], center: .topTrailing, startRadius: 0, endRadius: 420)
+            RadialGradient(colors: [Color.white.opacity(theme == "night" ? 0.09 : 0.21), .clear], center: UnitPoint(x: 0.10, y: 0.36), startRadius: 5, endRadius: 250)
+            if ["night","rain","storm","snow"].contains(theme) {
+                Canvas { ctx, size in
+                    for i in 0..<48 {
+                        let x = size.width * CGFloat(i * 47 % 101) / 101
+                        let y = size.height * CGFloat(i * 73 % 97) / 97
+                        if theme == "rain" || theme == "storm" {
+                            var line = Path()
+                            line.move(to: CGPoint(x:x,y:y))
+                            line.addLine(to: CGPoint(x:x-4,y:y+12))
+                            ctx.stroke(line, with: .color(.white.opacity(0.12)), lineWidth: 1)
+                        } else {
+                            let dot = CGFloat(i % 3 + 1)
+                            ctx.fill(Path(ellipseIn:CGRect(x:x,y:y,width:dot,height:dot)), with: .color(.white.opacity(i % 4 == 0 ? 0.43 : 0.19)))
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     @MainActor private func reload() async {
@@ -140,29 +173,30 @@ private struct WeatherHome: View {
         }
     }
 
-    private func hero(_ now: WeatherNow) -> some View {
-        let rain = ["rain", "storm", "fog", "snow"].contains(now.icon)
-        let palette = now.icon == "night" || rain
-            ? [Color(red: 0.12, green: 0.19, blue: 0.34), Color(red: 0.27, green: 0.37, blue: 0.57)]
-            : [Color(red: 0.07, green: 0.22, blue: 0.45), Color(red: 0.21, green: 0.46, blue: 0.74)]
-        return VStack(alignment: .leading, spacing: 13) {
-            Text("当前天气").font(.caption.weight(.medium)).padding(.horizontal, 11).padding(.vertical, 6)
-                .background(.white.opacity(0.16), in: Capsule())
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(now.temp)°").font(.system(size: 68, weight: .ultraLight, design: .rounded))
-                        .monospacedDigit().accessibilityLabel("气温 \(now.temp) 摄氏度")
-                    Text(now.text).font(.title3.weight(.semibold))
-                }
-                Spacer(minLength: 8)
-                Image(systemName: symbol(now.icon)).symbolRenderingMode(.multicolor)
-                    .font(.system(size: 60, weight: .medium)).accessibilityHidden(true)
+    private func hero(_ report: Forecast) -> some View {
+        let now = report.current
+        return VStack(spacing: 3) {
+            Text(city.name).font(.system(size: 35, weight: .medium)).accessibilityAddTraits(.isHeader)
+            if !city.region.isEmpty && city.region != city.name {
+                Text(city.region).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.76))
             }
-            if !now.updated.isEmpty { Text("数据时间 \(now.updated)").font(.footnote).foregroundStyle(.white.opacity(0.86)) }
+            Text("\(now.temp)°")
+                .font(.system(size: 100, weight: .ultraLight)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.6).accessibilityLabel("气温 \(now.temp) 摄氏度")
+            Label { Text(now.text) } icon: {
+                Image(systemName: symbol(now.icon)).symbolRenderingMode(.multicolor).accessibilityHidden(true)
+            }
+            .font(.title3.weight(.semibold))
+            if let first = report.days.first {
+                Text("最高 \(first.high)°   最低 \(first.low)°")
+                    .font(.headline).foregroundStyle(.white.opacity(0.92)).monospacedDigit().padding(.top, 4)
+            }
+            if !now.updated.isEmpty {
+                Text("更新于 \(now.updated)").font(.caption).foregroundStyle(.white.opacity(0.75)).padding(.top, 12)
+            }
         }
-        .foregroundStyle(.white).padding(22)
-        .background(LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 29))
+        .frame(maxWidth: .infinity).padding(.top, 22).padding(.bottom, 24)
+        .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 5)
     }
 
     private func metrics(_ now: WeatherNow) -> some View {
@@ -174,40 +208,65 @@ private struct WeatherHome: View {
     }
 
     private func metric(_ title: String, _ value: String?, _ icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
-            Text(value ?? "—").font(.subheadline.weight(.semibold)).monospacedDigit()
+        VStack(alignment: .leading, spacing: 9) {
+            Label(title, systemImage: icon).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.76))
+            Text(value ?? "—").font(.system(.callout, design: .rounded).weight(.semibold))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 19))
+        .padding(13).weatherPanel(radius: 19)
         .accessibilityElement(children: .combine)
     }
 
     private func week(_ days: [WeatherDay]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("未来 \(days.count) 天").font(.headline).padding(.bottom, 5)
-                .accessibilityAddTraits(.isHeader)
+        let floor = days.map(\.low).min() ?? 0
+        let ceiling = max(floor + 1, days.map(\.high).max() ?? 1)
+        return VStack(alignment: .leading, spacing: 0) {
+            Label("未来 \(days.count) 天预报", systemImage: "calendar")
+                .font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.76))
+                .padding(.bottom, 9).accessibilityAddTraits(.isHeader)
             ForEach(days) { day in
                 let isFirst = day.id == days.first?.id
-                if !isFirst { Divider() }
-                HStack(spacing: 9) {
-                    Text(isFirst ? "今天" : shortDate(day.date)).font(.subheadline.weight(.medium)).frame(width: 49, alignment: .leading)
-                    Image(systemName: symbol(day.icon)).font(.body.weight(.medium)).symbolRenderingMode(.multicolor)
-                        .frame(width: 25).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(day.text).font(.subheadline)
-                        if let rain = day.rain, rain > 0 { Text("降水 \(rain)%").font(.caption2).foregroundStyle(.secondary) }
+                Rectangle().fill(.white.opacity(0.17)).frame(height: 1).accessibilityHidden(true)
+                HStack(spacing: 8) {
+                    Text(isFirst ? "今天" : shortDate(day.date))
+                        .font(.subheadline.weight(.semibold)).frame(width: 45, alignment: .leading)
+                    VStack(spacing: 2) {
+                        Image(systemName: symbol(day.icon)).symbolRenderingMode(.multicolor).font(.body.weight(.medium))
+                        if let chance = day.rain, chance > 0 {
+                            Text("\(chance)%").font(.caption2.weight(.semibold)).foregroundStyle(Color(red:0.51,green:0.88,blue:0.99))
+                        }
                     }
-                    Spacer(minLength: 2)
-                    Text("\(day.low)°").foregroundStyle(.secondary).frame(width: 34, alignment: .trailing)
-                    Text("\(day.high)°").fontWeight(.semibold).frame(width: 36, alignment: .trailing)
+                    .frame(width: 36)
+                    .accessibilityLabel(day.text + (day.rain.map { "，降水概率 \($0)%" } ?? ""))
+                    Text("\(day.low)°").foregroundStyle(.white.opacity(0.75)).frame(width: 31, alignment: .trailing)
+                    temperatureTrack(day, baseline: floor, top: ceiling)
+                    Text("\(day.high)°").fontWeight(.semibold).frame(width: 31, alignment: .trailing)
                 }
-                .monospacedDigit().padding(.vertical, 5)
+                .font(.subheadline).monospacedDigit().padding(.vertical, 9)
                 .accessibilityElement(children: .combine)
             }
         }
-        .padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+        .padding(15).weatherPanel(radius: 24)
     }
+
+    private func temperatureTrack(_ day: WeatherDay, baseline: Int, top: Int) -> some View {
+        GeometryReader { geo in
+            let span = CGFloat(max(top - baseline, 1))
+            let start = min(max(CGFloat(day.low - baseline) / span, 0), 1) * geo.size.width
+            let end = min(max(CGFloat(day.high - baseline) / span, 0), 1) * geo.size.width
+            let line = min(geo.size.width, max(5, end - start))
+            ZStack(alignment: .leading) {
+                Capsule().fill(.black.opacity(0.30))
+                Capsule().fill(LinearGradient(colors: day.high <= 0 ? [.cyan, .blue] : [.cyan, .mint, .yellow],
+                                             startPoint: .leading, endPoint: .trailing))
+                    .frame(width: line).offset(x: min(start, max(0, geo.size.width - line)))
+            }
+        }
+        .frame(minWidth: 12, maxWidth: .infinity).frame(height: 5)
+        .accessibilityHidden(true)
+    }
+
 }
 
 private struct CityPicker: View {
@@ -345,6 +404,12 @@ private enum SavedCity {
 }
 
 private extension View {
+    func weatherPanel(radius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(.black.opacity(0.26), in: shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.15), lineWidth: 1) }
+    }
+
     @ViewBuilder func liquidControl() -> some View {
         if #available(iOS 26.0, *) { glassEffect(.regular.interactive(), in: .capsule) }
         else { background(.regularMaterial, in: Capsule()) }
