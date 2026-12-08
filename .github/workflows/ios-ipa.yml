@@ -1,0 +1,28 @@
+name: Build unsigned iPhone IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "Qingyu/**"
+      - "Qingyu.xcodeproj/**"
+      - "tools/build-unsigned-ipa.sh"
+      - ".github/workflows/ios-ipa.yml"
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compile device app and package IPA
+        run: bash tools/build-unsigned-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Qingyu-unsigned-ipa
+          path: dist/Qingyu-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
