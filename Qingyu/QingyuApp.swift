@@ -1,8 +1,8 @@
 import SwiftUI
 import CoreLocation
+import CryptoKit
 import UIKit
 import UserNotifications
-import WidgetKit
 
 @main
 struct QingyuApp: App {
@@ -17,7 +17,6 @@ private struct WeatherHome: View {
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
     @State private var savedCity = SavedCity.load()
-    @State private var hasManualCity = SavedCity.hasSelection()
     @AppStorage("follow-device-weather-location") private var usesLocation = true
     @State private var alerts: [WeatherAlert]?
     @State private var alertQuery: String?
@@ -32,58 +31,22 @@ private struct WeatherHome: View {
     @State private var flightTarget: LoadID?
     @State private var flightToken: UUID?
     @State private var sheet: Panel?
-    @State private var widgetSyncAlert = false
-    @State private var widgetSyncNote = ""
-    @State private var lastWidgetReload = Date.distantPast
-    private var widgetSelection: WidgetWeatherSelection? {
-        // Do not send the app's first-launch demo city to the widget.
-        guard showingLocation || hasManualCity else { return nil }
-        return WidgetWeatherSelection(city: city, key: key)
-    }
+    @State private var widgetRecipient: String?
+    @State private var showWidgetGrant = false
+    @State private var showWidgetCopyResult = false
+    @State private var widgetCopyNote = ""
 
-    @MainActor private func syncWidget(requestRefresh: Bool = false, showStatus: Bool = false) {
-        if showStatus { widgetSyncAlert = true }
-        // A warm launch briefly has no GPS fix. Do not erase the last real city
-        // or publish the pre-selection demo city while Core Location resolves.
-        let selection: WidgetWeatherSelection?
-        if let widgetSelection {
-            selection = widgetSelection
-        } else if usesLocation, positioning.followAuthorizationReady,
-                  case .available(let previous) = WidgetWeatherSync.read() {
-            selection = WidgetWeatherSelection(city: previous.city, key: key)
-        } else {
-            selection = nil
-        }
-        guard let selection else {
-            if showStatus {
-                switch WidgetWeatherSync.read() {
-                case .noSharedPermission:
-                    widgetSyncNote = "当前签名没有保留共享钥匙串权限。请检查 App 和小组件的签名。"
-                case .locked: widgetSyncNote = "钥匙串还没解锁。解锁手机后再试。"
-                case .unavailable: widgetSyncNote = "无法访问共享钥匙串，请检查签名配置。"
-                default: widgetSyncNote = "还没有要同步的城市。请搜索选一个城市，或打开当前位置。"
-                }
-            }
+    @MainActor private func copyWidgetGrant() {
+        guard let widgetRecipient, let recipient = WidgetCredentialLink.recipient(from: widgetRecipient),
+              let code = try? WidgetCredentialLink.seal(WeatherKey.read(), to: recipient) else {
+            widgetCopyNote = "没有生成授权码。请确认 App 已设置华风爱科 Key，再从小组件点进来。"
+            showWidgetCopyResult = true
             return
         }
-        switch WidgetWeatherSync.publish(selection) {
-        case .changed:
-            WidgetCenter.shared.reloadTimelines(ofKind: WidgetWeatherSync.kind)
-            lastWidgetReload = .now
-            if showStatus { widgetSyncNote = "已写入 \(selection.name) · \(selection.provider)。已请求 iOS 刷新小组件。" }
-        case .unchanged:
-            if requestRefresh && (showStatus || Date().timeIntervalSince(lastWidgetReload) > 60) {
-                WidgetCenter.shared.reloadTimelines(ofKind: WidgetWeatherSync.kind)
-                lastWidgetReload = .now
-            }
-            if showStatus { widgetSyncNote = "已写入 \(selection.name) · \(selection.provider)。若小组件仍报签名权限不足，需检查扩展是否也有同一共享组。" }
-        case .noSharedPermission:
-            if showStatus { widgetSyncNote = "当前签名缺少共享钥匙串权限。App 和小组件需要同一个共享组。" }
-        case .locked:
-            if showStatus { widgetSyncNote = "钥匙串还没解锁。解锁手机后再试。" }
-        case .unavailable:
-            if showStatus { widgetSyncNote = "写入或读回共享钥匙串失败，请检查签名配置。" }
-        }
+        UIPasteboard.general.setItems([["public.utf8-plain-text": code]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(10 * 60)])
+        widgetCopyNote = "授权码已复制。长按该小组件 → 编辑小组件，粘贴到「组件授权码」。不要粘贴原始 Key。"
+        showWidgetCopyResult = true
     }
 
     enum Panel: String, Identifiable {
@@ -167,16 +130,27 @@ private struct WeatherHome: View {
                             .disabled(loading)
                         Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
                         Button { sheet = .alerts } label: { Label("预警推送", systemImage: "bell") }
-                        Button { syncWidget(requestRefresh: true, showStatus: true) } label: {
-                            Label("检查小组件同步", systemImage: "square.grid.2x2")
-                        }
                     } label: { Label("更多", systemImage: "ellipsis.circle") }
                     .accessibilityLabel("更多")
                 }
             }
-            .alert("小组件同步", isPresented: $widgetSyncAlert) {
+            .alert("华风爱科小组件授权", isPresented: $showWidgetGrant) {
+                if WeatherKey.read().isEmpty {
+                    Button("填写 Key") { sheet = .sources }
+                } else {
+                    Button("复制授权码") { copyWidgetGrant() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                if WeatherKey.read().isEmpty {
+                    Text("请先在 App 的「数据源」填写华风爱科 Key，再点小组件回来授权。")
+                } else if let widgetRecipient, let recipient = WidgetCredentialLink.recipient(from: widgetRecipient) {
+                    Text("仅在你刚从自己的小组件点进来、配对号为 \(WidgetCredentialLink.fingerprint(recipient)) 时复制。授权码只能由这台设备上的这个小组件解开。")
+                }
+            }
+            .alert("组件授权码", isPresented: $showWidgetCopyResult) {
                 Button("好", role: .cancel) {}
-            } message: { Text(widgetSyncNote) }
+            } message: { Text(widgetCopyNote) }
             .sheet(item: $sheet) { item in
                 switch item {
                 case .cities:
@@ -186,7 +160,6 @@ private struct WeatherHome: View {
                     }) { next in
                         usesLocation = false
                         savedCity = next
-                        hasManualCity = true
                         // Persist the explicit choice without WeatherCN's provider-specific identifier.
                         SavedCity.save(next)
                     }
@@ -204,25 +177,32 @@ private struct WeatherHome: View {
             .task(id: LoadID(city, key, revision)) { await reload() }
             .onAppear {
                 if usesLocation { positioning.refresh(ask: true) }
-                syncWidget()
                 push.renew()
             }
-            .onChange(of: widgetSelection) { _, _ in syncWidget() }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     if usesLocation { positioning.refresh() }
-                    syncWidget(requestRefresh: true)
                     push.renew()
                 }
             }
             .onOpenURL { url in
-                guard url.scheme == "qingyuweather", url.host == "city",
+                guard url.scheme == "qingyuweather" else { return }
+                if url.host == "widget-key",
+                   let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                   components.queryItems?.count == 1,
+                   let recipient = components.queryItems?.first,
+                   recipient.name == "recipient", let publicKey = recipient.value,
+                   WidgetCredentialLink.recipient(from: publicKey) != nil {
+                    widgetRecipient = publicKey
+                    showWidgetGrant = true
+                    return
+                }
+                guard url.host == "city",
                       let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
                       let name = params.first(where: { $0.name == "name" })?.value,
                       let chosen = WeatherAPI.cities.first(where: { $0.name == name }) else { return }
                 usesLocation = false
                 savedCity = chosen
-                hasManualCity = true
                 SavedCity.save(chosen)
                 revision += 1
             }
@@ -556,11 +536,6 @@ private struct SourcePicker: View {
 }
 
 private enum SavedCity {
-    static func hasSelection() -> Bool {
-        UserDefaults.standard.data(forKey: "preferred-city")
-            .flatMap { try? JSONDecoder().decode(City.self, from: $0) } != nil
-    }
-
     static func load() -> City {
         guard let data = UserDefaults.standard.data(forKey: "preferred-city"),
               let city = try? JSONDecoder().decode(City.self, from: data) else { return WeatherAPI.cities[0] }
@@ -615,10 +590,6 @@ private func symbol(_ icon: String) -> String {
 private final class CurrentPosition: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var city: City?
     @Published private(set) var status = "定位中，暂显示常用城市"
-    var followAuthorizationReady: Bool {
-        manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
-    }
-
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private var lastRequest = Date.distantPast

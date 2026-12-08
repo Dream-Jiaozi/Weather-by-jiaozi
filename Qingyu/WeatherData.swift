@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 struct City: Identifiable, Codable, Equatable {
     var name: String
@@ -363,149 +364,102 @@ enum WeatherAPI {
     }
 }
 
-/// One device-local keychain record lets the app and its signed widget read the
-/// same selection atomically. It is not written to preferences, URLs, or logs.
-struct WidgetWeatherSelection: Codable, Equatable {
-    private static let schema = 1
-    let version: Int
-    let name: String
-    let region: String
-    let latitude: Double
-    let longitude: Double
-    let key: String
 
-    init?(city: City, key: String) {
-        let name = city.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 100, city.region.count <= 150,
-              city.lat.isFinite, city.lon.isFinite, abs(city.lat) <= 90, abs(city.lon) <= 180,
-              clean.isEmpty || ((4...256).contains(clean.count) && !clean.contains(where: \.isWhitespace)) else { return nil }
-        self.version = Self.schema
-        self.name = name
-        self.region = city.region
-        self.latitude = city.lat
-        self.longitude = city.lon
-        self.key = clean
+/// A grant stored in the widget configuration is ciphertext, not the provider
+/// credential. The widget's decrypting key never leaves its own local keychain.
+enum WidgetCredentialLink {
+    private static let tag = Data("com.dreamjiaozi.qingyu.widget-credential.v1".utf8)
+    private static let header = "QYW1."
+    private static let identity: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.dreamjiaozi.qingyu.widget-pair-key",
+        kSecAttrAccount as String: "curve25519-private-key-v1",
+        kSecAttrSynchronizable as String: false
+    ]
+    enum LinkError: Error { case invalid, keychainUnavailable }
+
+    typealias PrivateKey = Curve25519.KeyAgreement.PrivateKey
+    typealias PublicKey = Curve25519.KeyAgreement.PublicKey
+
+    static func encode(_ bytes: Data) -> String {
+        bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
-    var city: City { City(name: name, region: region, lat: latitude, lon: longitude) }
-    var provider: String { key.isEmpty ? "Open-Meteo" : "华风爱科" }
-
-    static func decode(_ data: Data) -> Self? {
-        guard data.count <= 4096,
-              let wire = try? JSONDecoder().decode(Self.self, from: data), wire.version == schema else { return nil }
-        return Self(city: wire.city, key: wire.key)
-    }
-}
-
-enum WidgetWeatherSync {
-    static let kind = "QingyuWeatherWidget"
-    private static let suffix = "com.dreamjiaozi.qingyu.widget-sync"
-    enum ReadResult {
-        case available(WidgetWeatherSelection)
-        case notConfigured
-        case locked
-        case noSharedPermission
-        case unavailable
+    static func decode(_ string: String) -> Data? {
+        guard string.utf8.count <= 750,
+              !string.isEmpty,
+              string.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }),
+              string.count % 4 != 1 else { return nil }
+        let base = string.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        return Data(base64Encoded: base + String(repeating: "=", count: (4 - base.count % 4) % 4))
     }
 
-    enum WriteResult {
-        case changed, unchanged, locked, noSharedPermission, unavailable
+    static func recipient(from string: String) -> PublicKey? {
+        guard let data = decode(string), data.count == 32 else { return nil }
+        return try? PublicKey(rawRepresentation: data)
     }
 
-    private static func identityQuery() -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "qingyu") + ".widget-signing-prefix",
-            kSecAttrAccount as String: "local-prefix-probe"
-        ]
+    static func fingerprint(_ recipient: PublicKey) -> String {
+        SHA256.hash(data: recipient.rawRepresentation).prefix(3).map { String(format: "%02X", $0) }.joined()
     }
 
-    /// Read the actual signed App ID prefix, which can differ from the team ID
-    /// for legacy profiles or change when the owner signs a downloaded build.
-    private static func keychainQuery() -> [String: Any]? {
-        let identity = identityQuery()
-        var read = identity
-        read[kSecReturnAttributes as String] = true
-        read[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        var status = SecItemCopyMatching(read as CFDictionary, &result)
-        if status == errSecItemNotFound {
-            var probe = identity
-            probe[kSecValueData as String] = Data([1])
-            probe[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            let added = SecItemAdd(probe as CFDictionary, nil)
-            guard added == errSecSuccess || added == errSecDuplicateItem else { return nil }
-            status = SecItemCopyMatching(read as CFDictionary, &result)
+    private static func symmetricKey(_ ours: PrivateKey, _ theirs: PublicKey, sender: PublicKey, recipient: PublicKey) throws -> SymmetricKey {
+        let secret = try ours.sharedSecretFromKeyAgreement(with: theirs)
+        return secret.hkdfDerivedSymmetricKey(using: SHA256.self, salt: tag,
+            sharedInfo: sender.rawRepresentation + recipient.rawRepresentation, outputByteCount: 32)
+    }
+
+    private static func validated(_ value: String) -> String? {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (4...256).contains(value.utf8.count) && !value.contains(where: \.isWhitespace) ? value : nil
+    }
+
+    static func seal(_ credential: String, to recipient: PublicKey) throws -> String {
+        guard let credential = validated(credential) else { throw LinkError.invalid }
+        let sender = PrivateKey()
+        let key = try symmetricKey(sender, recipient, sender: sender.publicKey, recipient: recipient)
+        let box = try AES.GCM.seal(Data(credential.utf8), using: key, authenticating: tag)
+        guard let ciphertext = box.combined else { throw LinkError.invalid }
+        return header + encode(sender.publicKey.rawRepresentation + ciphertext)
+    }
+
+    static func open(_ code: String, for recipient: PrivateKey) throws -> String {
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard code.hasPrefix(header), let payload = decode(String(code.dropFirst(header.count))),
+              (64...316).contains(payload.count) else { throw LinkError.invalid }
+        let sender = try PublicKey(rawRepresentation: Data(payload.prefix(32)))
+        let key = try symmetricKey(recipient, sender, sender: sender, recipient: recipient.publicKey)
+        let box = try AES.GCM.SealedBox(combined: Data(payload.dropFirst(32)))
+        let plaintext = try AES.GCM.open(box, using: key, authenticating: tag)
+        guard let value = String(data: plaintext, encoding: .utf8), let credential = validated(value) else { throw LinkError.invalid }
+        return credential
+    }
+
+    /// Call only from the widget extension; the containing app sees just the
+    /// public key via an explicit widget tap.
+    static func widgetPrivateKey() throws -> PrivateKey {
+        func existing() -> (OSStatus, Data?) {
+            var query = identity
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            return (status, result as? Data)
         }
-        guard status == errSecSuccess,
-              let attributes = result as? [String: Any],
-              let privateGroup = attributes[kSecAttrAccessGroup as String] as? String,
-              let dot = privateGroup.firstIndex(of: "."), dot != privateGroup.startIndex else { return nil }
-        let prefix = String(privateGroup[..<dot])
-        guard prefix.count <= 32, prefix.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) }) else { return nil }
-        return [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: suffix,
-            kSecAttrAccount as String: "active-city-and-source-v1",
-            kSecAttrAccessGroup as String: prefix + "." + suffix,
-            kSecAttrSynchronizable as String: false
-        ]
-    }
-
-    /// An unauthorized scoped read can be reported as "item not found".
-    /// A marker with no user data distinguishes missing permission from no city.
-    private static func checkSharedWrite(_ base: [String: Any]) -> OSStatus {
-        var marker = base
-        marker[kSecAttrAccount as String] = "shared-permission-check-v1"
-        marker[kSecValueData as String] = Data([1])
-        marker[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(marker as CFDictionary, nil)
-        return status == errSecDuplicateItem ? errSecSuccess : status
-    }
-
-    static func read() -> ReadResult {
-        guard let base = keychainQuery() else { return .unavailable }
-        var query = base
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        switch SecItemCopyMatching(query as CFDictionary, &result) {
-        case errSecSuccess:
-            guard let data = result as? Data, let record = WidgetWeatherSelection.decode(data) else { return .unavailable }
-            return .available(record)
-        case errSecItemNotFound:
-            switch checkSharedWrite(base) {
-            case errSecSuccess: return .notConfigured
-            case errSecMissingEntitlement: return .noSharedPermission
-            case errSecInteractionNotAllowed: return .locked
-            default: return .unavailable
-            }
-        case errSecMissingEntitlement: return .noSharedPermission
-        case errSecInteractionNotAllowed: return .locked
-        default: return .unavailable
-        }
-    }
-
-    static func publish(_ selection: WidgetWeatherSelection) -> WriteResult {
-        if case .available(let existing) = read(), existing == selection { return .unchanged }
-        guard let query = keychainQuery(), let data = try? JSONEncoder().encode(selection) else { return .unavailable }
-        let update = [kSecValueData as String: data] as CFDictionary
-        var status = SecItemUpdate(query as CFDictionary, update)
-        if status == errSecItemNotFound {
-            var insert = query
-            insert[kSecValueData as String] = data
-            insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            status = SecItemAdd(insert as CFDictionary, nil)
-            if status == errSecDuplicateItem { status = SecItemUpdate(query as CFDictionary, update) }
-        }
-        switch status {
-        case errSecSuccess:
-            guard case .available(let verified) = read(), verified == selection else { return .unavailable }
-            return .changed
-        case errSecMissingEntitlement: return .noSharedPermission
-        case errSecInteractionNotAllowed: return .locked
-        default: return .unavailable
+        let (status, stored) = existing()
+        if status == errSecSuccess, let bytes = stored { return try PrivateKey(rawRepresentation: bytes) }
+        guard status == errSecItemNotFound else { throw LinkError.keychainUnavailable }
+        let created = PrivateKey()
+        var query = identity
+        query[kSecValueData as String] = created.rawRepresentation
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        switch SecItemAdd(query as CFDictionary, nil) {
+        case errSecSuccess: return created
+        case errSecDuplicateItem:
+            guard let bytes = existing().1 else { throw LinkError.keychainUnavailable }
+            return try PrivateKey(rawRepresentation: bytes)
+        default: throw LinkError.keychainUnavailable
         }
     }
 }

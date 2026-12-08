@@ -1,5 +1,81 @@
+import AppIntents
+import CryptoKit
+import Foundation
 import SwiftUI
 import WidgetKit
+
+struct WidgetRegion: AppEntity {
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { "地区" }
+    static var defaultQuery: WidgetRegionQuery { WidgetRegionQuery() }
+    let id: String
+    let name: String
+    let region: String
+    let latitude: Double
+    let longitude: Double
+    var city: City { City(name: name, region: region, lat: latitude, lon: longitude) }
+    var displayRepresentation: DisplayRepresentation {
+        if region.isEmpty || region == name { return DisplayRepresentation(title: "\(name)") }
+        return DisplayRepresentation(title: "\(name)", subtitle: "\(region)")
+    }
+    private struct Identity: Codable {
+        let name: String
+        let region: String
+        let lat: Double
+        let lon: Double
+    }
+
+    init?(_ value: City) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let identity = Identity(name: value.name, region: value.region, lat: value.lat, lon: value.lon)
+        guard let data = try? encoder.encode(identity) else { return nil }
+        self.init(identifier: data.base64EncodedString())
+    }
+
+    init?(identifier: String) {
+        guard identifier.utf8.count <= 896,
+              let data = Data(base64Encoded: identifier),
+              let value = try? JSONDecoder().decode(Identity.self, from: data),
+              !value.name.isEmpty, value.name.count <= 80, value.region.count <= 80,
+              value.lat.isFinite, value.lon.isFinite, abs(value.lat) <= 90, abs(value.lon) <= 180 else { return nil }
+        id = identifier
+        name = value.name
+        region = value.region
+        latitude = value.lat
+        longitude = value.lon
+    }
+}
+
+struct WidgetRegionQuery: EntityStringQuery {
+    func entities(for identifiers: [WidgetRegion.ID]) async throws -> [WidgetRegion] {
+        identifiers.compactMap { WidgetRegion(identifier: $0) }
+    }
+    func suggestedEntities() async throws -> [WidgetRegion] {
+        WeatherAPI.cities.prefix(10).compactMap { WidgetRegion($0) }
+    }
+    func entities(matching string: String) async throws -> [WidgetRegion] {
+        let found = try await WeatherAPI.search(string, key: "")
+        return found.compactMap { WidgetRegion($0) }
+    }
+}
+
+enum WidgetProviderChoice: String, AppEnum {
+    case openMeteo, weatherCN
+    static var typeDisplayRepresentation: TypeDisplayRepresentation { "天气数据源" }
+    static var caseDisplayRepresentations: [Self: DisplayRepresentation] {
+        [.openMeteo: "Open-Meteo（免密钥）", .weatherCN: "华风爱科"]
+    }
+    var sourceName: String { self == .weatherCN ? "华风爱科" : "Open-Meteo" }
+}
+
+struct WeatherWidgetIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource { "天气小组件" }
+    static var description: IntentDescription { "每个小组件独立选择地区和天气数据源。" }
+    @Parameter(title: "地区") var city: WidgetRegion?
+    @Parameter(title: "数据源", default: .openMeteo) var provider: WidgetProviderChoice
+    @Parameter(title: "华风爱科授权码（选填）") var pairingCode: String?
+    init() {}
+}
 
 struct WeatherWidgetEntry: TimelineEntry {
     var date: Date
@@ -7,61 +83,62 @@ struct WeatherWidgetEntry: TimelineEntry {
     var sourceName: String? = nil
     var forecast: Forecast?
     var detail: String
+    var action: URL? = URL(string: "qingyuweather://weather")
 }
 
-struct WeatherWidgetProvider: TimelineProvider {
+struct WeatherWidgetProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> WeatherWidgetEntry {
-        WeatherWidgetEntry(date: .now, cityName: "我的城市", forecast: nil, detail: "跟随 App 城市")
+        WeatherWidgetEntry(date: .now, forecast: nil, detail: "长按选择地区")
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (WeatherWidgetEntry) -> Void) {
-        if context.isPreview { completion(placeholder(in: context)); return }
-        Task { completion(await entry()) }
+    func snapshot(for configuration: WeatherWidgetIntent, in context: Context) async -> WeatherWidgetEntry {
+        if context.isPreview { return placeholder(in: context) }
+        return await entry(configuration)
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<WeatherWidgetEntry>) -> Void) {
-        Task {
-            let item = await entry()
-            let minutes: TimeInterval = item.forecast == nil ? 20 : 60
-            completion(Timeline(entries: [item], policy: .after(item.date.addingTimeInterval(minutes * 60))))
-        }
+    func timeline(for configuration: WeatherWidgetIntent, in context: Context) async -> Timeline<WeatherWidgetEntry> {
+        let item = await entry(configuration)
+        let minutes: TimeInterval = item.forecast == nil ? 20 : 60
+        return Timeline(entries: [item], policy: .after(item.date.addingTimeInterval(minutes * 60)))
     }
 
-    private func entry() async -> WeatherWidgetEntry {
-        let selection: WidgetWeatherSelection
-        switch WidgetWeatherSync.read() {
-        case .available(let current): selection = current
-        case .noSharedPermission:
-            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "签名未启用同步")
-        case .locked:
-            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "首次解锁后同步")
-        case .notConfigured:
-            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "请在 App 选择城市")
-        case .unavailable:
-            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "共享钥匙串不可用")
+    private func entry(_ configuration: WeatherWidgetIntent) async -> WeatherWidgetEntry {
+        guard let region = configuration.city else {
+            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "长按编辑，选择地区")
         }
-        let report = try? await WeatherAPI.load(selection.city, key: selection.key)
-        // A request from the old city or provider must not be shown after a switch.
-        guard case .available(let current) = WidgetWeatherSync.read() else {
-            return WeatherWidgetEntry(date: .now, forecast: nil, detail: "打开 App 完成同步")
+        let source = configuration.provider.sourceName
+        var key = ""
+        if configuration.provider == .weatherCN {
+            guard let privateKey = try? WidgetCredentialLink.widgetPrivateKey() else {
+                return WeatherWidgetEntry(date: .now, cityName: region.name, sourceName: source,
+                                          forecast: nil, detail: "本机钥匙串不可用")
+            }
+            if let code = configuration.pairingCode, let credential = try? WidgetCredentialLink.open(code, for: privateKey) {
+                key = credential
+            } else {
+                var url = URLComponents()
+                url.scheme = "qingyuweather"
+                url.host = "widget-key"
+                url.queryItems = [URLQueryItem(name: "recipient", value: WidgetCredentialLink.encode(privateKey.publicKey.rawRepresentation))]
+                return WeatherWidgetEntry(date: .now, cityName: region.name, sourceName: source, forecast: nil,
+                    detail: "点此取授权码 " + WidgetCredentialLink.fingerprint(privateKey.publicKey), action: url.url)
+            }
         }
-        guard selection == current else {
-            return WeatherWidgetEntry(date: .now, cityName: current.name, sourceName: current.provider, forecast: nil, detail: "正在同步")
-        }
-        return WeatherWidgetEntry(date: .now, cityName: current.name, sourceName: current.provider, forecast: report,
-                                  detail: report == nil ? "天气暂不可用" : "")
+        let report = try? await WeatherAPI.load(region.city, key: key)
+        return WeatherWidgetEntry(date: .now, cityName: region.name, sourceName: source,
+                                  forecast: report, detail: report == nil ? "天气暂不可用" : "")
     }
 }
 
 @main
 struct QingyuWeatherWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: WidgetWeatherSync.kind, provider: WeatherWidgetProvider()) { entry in
+        AppIntentConfiguration(kind: "QingyuWeatherWidget", intent: WeatherWidgetIntent.self, provider: WeatherWidgetProvider()) { entry in
             WeatherWidgetView(entry: entry)
         }
         .configurationDisplayName("晴屿天气")
-        .description("自动跟随晴屿天气里的城市和数据源。")
-        .supportedFamilies([.systemSmall,.systemMedium,.accessoryInline,.accessoryCircular,.accessoryRectangular])
+        .description("长按编辑小组件，独立搜索地区和选择数据源。")
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryInline, .accessoryCircular, .accessoryRectangular])
     }
 }
 
@@ -73,7 +150,6 @@ private struct WeatherWidgetView: View {
     private var degree: String { now.map { "\($0.temp)°" } ?? "—" }
     private var condition: String { now?.text ?? entry.detail }
     private var symbol: String { widgetSymbol(now?.icon ?? "cloud") }
-    private let url = URL(string: "qingyuweather://weather")
     var body: some View {
         Group {
             switch family {
@@ -86,7 +162,7 @@ private struct WeatherWidgetView: View {
                         Image(systemName: symbol).font(.system(size: 13,weight:.medium)).accessibilityHidden(true)
                         Text(degree).font(.system(size: 24,weight:.medium,design:.rounded)).monospacedDigit()
                     }
-                    .accessibilityLabel("\(entry.cityName) \(degree)")
+                    .accessibilityLabel(now == nil ? condition : "\(entry.cityName) \(degree)")
                 }
             case .accessoryRectangular:
                 VStack(alignment:.leading,spacing: 2) {
@@ -119,7 +195,7 @@ private struct WeatherWidgetView: View {
             }
         }
         .containerBackground(for:.widget) { palette }
-        .widgetURL(url)
+        .widgetURL(entry.action)
     }
     private var summary: some View {
         VStack(alignment:.leading,spacing: 3) {
@@ -130,7 +206,7 @@ private struct WeatherWidgetView: View {
                     .minimumScaleFactor(0.65).lineLimit(1).monospacedDigit()
                 Image(systemName:symbol).font(.title3).symbolRenderingMode(.multicolor).accessibilityHidden(true)
             }
-            Text(condition).font(.caption2).lineLimit(1)
+            Text(condition).font(.caption2).lineLimit(2)
             if let day { Text("高 \(day.high)°  低 \(day.low)°").font(.caption2).lineLimit(1).monospacedDigit() }
             if let provider = entry.sourceName {
                 Text(provider).font(.system(size: 9)).foregroundStyle(.white.opacity(0.8)).lineLimit(1)

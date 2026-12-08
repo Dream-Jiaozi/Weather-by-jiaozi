@@ -1,26 +1,28 @@
+import CryptoKit
 import Foundation
 
 @main
-struct TestWidgetSync {
+struct TestWidgetPairing {
     static func main() throws {
-        let city = City(name: "咸阳", region: "陕西", lat: 34.33, lon: 108.71, locationKey: "NOT_PERSISTED")
-        let open = try XCT(WidgetWeatherSelection(city: city, key: ""))
-        let weatherCN = try XCT(WidgetWeatherSelection(city: city, key: "example-fixture-key"))
-        precondition(open.provider == "Open-Meteo")
-        precondition(weatherCN.provider == "华风爱科")
-        precondition(open != weatherCN)
-        precondition(weatherCN.city.name == "咸阳" && weatherCN.city.locationKey == nil)
-        let data = try JSONEncoder().encode(weatherCN)
-        precondition(WidgetWeatherSelection.decode(data) == weatherCN)
-        precondition(!String(decoding: data, as: UTF8.self).contains("NOT_PERSISTED"))
-        precondition(WidgetWeatherSelection.decode(Data("{}".utf8)) == nil)
-        precondition(WidgetWeatherSelection(city: City(name: "错误", region: "", lat: 91, lon: 0), key: "") == nil)
-        precondition(WidgetWeatherSelection(city: city, key: "bad key") == nil)
-        print("PASS: city and source switch kept together, provider-specific IDs omitted.")
-    }
-
-    static func XCT<T>(_ value: T?) throws -> T {
-        guard let value else { throw CocoaError(.coderInvalidValue) }
-        return value
+        let widget = WidgetCredentialLink.PrivateKey()
+        let otherWidget = WidgetCredentialLink.PrivateKey()
+        let sample = "test-fixture-not-a-real-credential"
+        let token = try WidgetCredentialLink.seal(sample, to: widget.publicKey)
+        precondition(token.hasPrefix("QYW1.") && !token.contains(sample))
+        let clear = try WidgetCredentialLink.open(token, for: widget)
+        precondition(clear == sample)
+        precondition((try? WidgetCredentialLink.open(token, for: otherWidget)) == nil)
+        precondition((try? WidgetCredentialLink.open(sample, for: widget)) == nil)
+        var encrypted = WidgetCredentialLink.decode(String(token.dropFirst(5)))!
+        encrypted[encrypted.count - 3] ^= 1
+        precondition((try? WidgetCredentialLink.open("QYW1." + WidgetCredentialLink.encode(encrypted), for: widget)) == nil)
+        let urlValue = WidgetCredentialLink.encode(widget.publicKey.rawRepresentation)
+        precondition(WidgetCredentialLink.recipient(from: urlValue)?.rawRepresentation == widget.publicKey.rawRepresentation)
+        precondition(WidgetCredentialLink.fingerprint(widget.publicKey).count == 6)
+        let edge = String(repeating: "x", count: 256)
+        let longest = try WidgetCredentialLink.seal(edge, to: widget.publicKey)
+        let decoded = try WidgetCredentialLink.open(longest, for: widget)
+        precondition(decoded == edge)
+        print("PASS: device-bound widget grants; wrong recipient and tampered ciphertext rejected.")
     }
 }

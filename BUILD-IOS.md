@@ -27,8 +27,8 @@ bash tools/build-unsigned-ipa.sh
 3. 成功后下载 Artifacts → Qingyu-unsigned-ipa，解压得到 `Qingyu-unsigned.ipa`。按你自己的方式在本地签名安装；不需要向此项目提交 Apple 登录或证书。
 
 
-## iOS 1.4 小组件同步
-- 桌面和锁屏组件跟随 App 当前城市及数据源。打开 App、定位或选城市后会请求 WidgetKit 刷新；具体更新时间由 iOS 调度。没同步到选择时显示提示，不默认选择西宁。旧组件如果没有更新，删除后重新添加一次。
-- App 和 `QingyuWidget.appex` 必须由同一个团队签名，并都包含钥匙串共享组 `<App ID Prefix>.com.dreamjiaozi.qingyu.widget-sync`。这个前缀以实际签名配置为准（通常是 Team ID），不要照抄别人的 ID。App 与组件都应保留自己的默认钥匙串组，并放在共享组前面，避免影响之前保存的配置。
-- Xcode 的两个 target 已配置 `WidgetSync.entitlements`。使用自定义重签工具时，需要使用允许该共享组的签名和配置，不要删除扩展或剥掉 `keychain-access-groups`。不需要申请 App Groups。已有 APNs 能力的签名仍可使用 `Qingyu/APNs.entitlements`（同时包含共享组）。
-- 城市和天气源只存于设备本机的共享钥匙串。华风爱科 Key 不会写入小组件时间线、普通文件或安装包，组件只在查询相应天气源时读取。
+## iOS 1.5 小组件手动设置
+1. 保留并签名安装包内的 `QingyuWidget.appex`。组件独立配置，不要求主 App 和小组件共享钥匙串，也不会默认选择城市。升级后如旧组件不显示新设置，移除后重新添加。
+2. 主屏或锁屏编辑模式下，点开小组件的设置，搜索并选择地区、数据源。Open-Meteo 不需要密钥。
+3. 选华风爱科后，点小组件上的提示，在 App 内确认配对号，复制加密的组件授权码。再编辑小组件，把授权码粘贴到「华风爱科授权码（选填）」。不要粘贴原始 API Key。
+4. 授权码由设备本机生成，只能由这个安装的小组件解开；iOS 配置存的是密文，App 的原始 Key 仍在私有钥匙串内。换证书或重装后如果授权码无法解开，重新从小组件授权即可。
