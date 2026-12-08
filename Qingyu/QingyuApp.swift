@@ -876,7 +876,7 @@ private struct AlertPushSettings: View {
                 Section {
                     Text("订阅固定地区的橙色和红色预警。服务端只接收地区代码和 APNs 设备令牌，不接收 GPS 坐标。需要自建服务和支持 APNs 的签名；不替代官方应急通知。")
                         .font(.footnote)
-                    Text("晴屿天气 " + (Bundle.main.object(forInfoDictionaryKey: "QingyuDisplayVersion") as? String ?? "1.3.2beta"))
+                    Text("晴屿天气 " + (Bundle.main.object(forInfoDictionaryKey: "QingyuDisplayVersion") as? String ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
