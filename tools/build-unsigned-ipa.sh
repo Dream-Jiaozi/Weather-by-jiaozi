@@ -15,6 +15,7 @@ test -x "$app/Qingyu"
 test -f "$app/Info.plist"
 test -f "$app/Assets.car"
 test -f "$app/PrivacyInfo.xcprivacy"
+cp "$root/LICENSE" "$app/LICENSE.txt"
 widget="$app/PlugIns/QingyuWidget.appex"
 test -x "$widget/QingyuWidget"
 /usr/libexec/PlistBuddy -c 'Print NSExtension:NSExtensionPointIdentifier' "$widget/Info.plist" | grep -Fx 'com.apple.widgetkit-extension'

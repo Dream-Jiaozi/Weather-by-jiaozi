@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'android/app/src/main/java/com/dreamjiaozi/weather/MainActivity.kt'
+      - 'android/app/**'
       - 'tools/test-android-15-insets.py'
       - '.github/workflows/android-15-insets.yml'
 permissions:

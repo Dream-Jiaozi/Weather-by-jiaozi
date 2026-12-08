@@ -7,12 +7,108 @@ import UserNotifications
 @main
 struct QingyuApp: App {
     @UIApplicationDelegateAdaptor(PushRegistration.self) private var pushRegistration
+    @AppStorage("welcome-complete") private var welcomeComplete = false
+    @State private var pendingURL: URL?
+
     var body: some Scene {
-        WindowGroup { WeatherHome().environmentObject(pushRegistration) }
+        WindowGroup {
+            Group {
+                if welcomeComplete {
+                    WeatherHome(pendingURL: $pendingURL).environmentObject(pushRegistration)
+                } else {
+                    WelcomeScreen { welcomeComplete = true }
+                }
+            }
+            .onOpenURL { url in
+                if url.scheme == "qingyuweather" { pendingURL = url }
+            }
+        }
+    }
+}
+
+private struct WelcomeScreen: View {
+    let onContinue: () -> Void
+    private static let portal = URL(string: "https://platform.weathercn.com/")!
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Image(systemName: "cloud.sun.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.yellow, .white)
+                    .font(.system(size: 33, weight: .medium))
+                    .frame(width: 65, height: 65)
+                    .background(.blue.gradient, in: RoundedRectangle(cornerRadius: 18))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("欢迎使用晴屿天气")
+                        .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text("Weather-by-jiaozi · MIT 许可证")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
+                    Text("由 Dream-Jiaozi 开发。MIT 许可证适用于 App 源代码，天气数据须遵守各数据源的使用条款。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 11) {
+                    Text("接入华风爱科 API")
+                        .font(.headline).accessibilityAddTraits(.isHeader)
+                    step(1, "打开华风爱科平台，申请试用版 API 并复制你的 API Key。")
+                    step(2, "在 App 右上角打开「更多 → 数据源」，选择「华风爱科」。")
+                    step(3, "粘贴你的 API Key，再点击保存。")
+                    Text(Self.portal.absoluteString)
+                        .font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                    Link(destination: Self.portal) {
+                        Label("在浏览器打开 API 平台", systemImage: "arrow.up.right")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                    .accessibilityIdentifier("welcome-api-link")
+                }
+                .padding(17)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Button(action: onContinue) {
+                        Text("开始使用").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .accessibilityIdentifier("welcome-continue")
+                    Text("没有 API Key 也可以直接使用，默认数据源是 Open-Meteo。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 500)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 22)
+            .frame(maxWidth: .infinity)
+        }
+        .background {
+            ZStack {
+                Color(uiColor: .systemBackground)
+                LinearGradient(colors: [.blue.opacity(0.18), .clear, .blue.opacity(0.05)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func step(_ number: Int, _ instruction: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Text(number, format: .number)
+                .font(.caption.weight(.semibold)).monospacedDigit()
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .foregroundStyle(Color.accentColor)
+                .background(Color.accentColor.opacity(0.12), in: Capsule())
+            Text(instruction).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
 private struct WeatherHome: View {
+    @Binding var pendingURL: URL?
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
@@ -35,6 +131,10 @@ private struct WeatherHome: View {
     @State private var showWidgetGrant = false
     @State private var showWidgetCopyResult = false
     @State private var widgetCopyNote = ""
+
+    init(pendingURL: Binding<URL?>) {
+        _pendingURL = pendingURL
+    }
 
     @MainActor private func copyWidgetGrant() {
         guard let widgetRecipient, let recipient = WidgetCredentialLink.recipient(from: widgetRecipient),
@@ -186,8 +286,9 @@ private struct WeatherHome: View {
                     push.renew()
                 }
             }
-            .onOpenURL { url in
-                guard url.scheme == "qingyuweather" else { return }
+            .onChange(of: pendingURL, initial: true) { _, value in
+                guard let url = value else { return }
+                pendingURL = nil
                 if url.host == "widget-key",
                    let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                    components.queryItems?.count == 1,

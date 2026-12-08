@@ -41,6 +41,68 @@ safe_pixels = round(28 * density / 160)
 screenshot_dir = Path('android-15-screenshots')
 screenshot_dir.mkdir(exist_ok=True)
 adb('shell', 'cmd', 'uimode', 'night', 'yes')
+
+def ui_tree():
+    adb('shell', 'rm', '-f', '/sdcard/qingyu-welcome.xml')
+    adb('shell', 'uiautomator', 'dump', '/sdcard/qingyu-welcome.xml')
+    return ET.fromstring(adb('shell', 'cat', '/sdcard/qingyu-welcome.xml'))
+
+
+def wait_for_text(text):
+    for _ in range(12):
+        try:
+            for node in ui_tree().iter('node'):
+                if node.get('package') == PKG and text in (node.get('text'), node.get('content-desc')):
+                    return node
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(1)
+    raise AssertionError(f'Text not visible: {text}')
+
+
+def tap(node):
+    l, t, r, b = map(int, re.findall(r'\d+', node.attrib['bounds']))
+    adb('shell', 'input', 'tap', str((l+r)//2), str((t+b)//2))
+
+
+def capture(name):
+    (screenshot_dir / name).write_bytes(
+        subprocess.check_output(['adb', 'exec-out', 'screencap', '-p'], timeout=15)
+    )
+
+
+# Clean install/clear must enter the welcome view, without a weather request.
+adb('shell', 'pm', 'clear', PKG)
+adb('shell', 'am', 'start', '-W', '-n', f'{PKG}/.MainActivity')
+wait_for_text('欢迎使用晴屿天气')
+wait_for_text('Weather-by-jiaozi · MIT 许可证')
+browser_button = wait_for_text('在浏览器打开 API 平台')
+capture('first-launch-dark.png')
+portal = 'https://platform.weathercn.com/'
+browser = adb('shell', 'cmd', 'package', 'resolve-activity', '--brief', '-a',
+              'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', portal)
+if browser and '/' in browser.splitlines()[-1]:
+    tap(browser_button)
+    for _ in range(8):
+        task_log = adb('logcat', '-d', '-s', 'ActivityTaskManager:I')
+        if any('START' in x and 'platform.weathercn.com' in x for x in task_log.splitlines()):
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError('The welcome link did not dispatch an external browser intent')
+    adb('shell', 'am', 'start', '-W', '-n', f'{PKG}/.MainActivity')
+    wait_for_text('欢迎使用晴屿天气')
+    print('PASS Android 15 welcome link: browser handoff and returning without dismissing')
+else:
+    print('SKIP Android 15 browser handoff: emulator has no browser handler')
+adb('shell', 'input', 'swipe', str(width//2), str(height*4//5), str(width//2), str(height//3), '350')
+tap(wait_for_text('开始使用'))
+wait_for_text('搜索城市')
+adb('shell', 'am', 'force-stop', PKG)
+adb('shell', 'am', 'start', '-W', '-n', f'{PKG}/.MainActivity')
+wait_for_text('搜索城市')
+print('PASS Android 15 welcome: visible on first launch, skippable without API Key, stays dismissed')
+
 for navigation in ('gestural', 'threebutton'):
     overlay = f'com.android.internal.systemui.navbar.{navigation}'
     adb('shell', 'cmd', 'overlay', 'enable-exclusive', '--category', overlay)

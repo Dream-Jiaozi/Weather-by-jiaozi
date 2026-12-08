@@ -68,7 +68,18 @@ class MainActivity : ComponentActivity() {
                 surfaceVariant=Color(0xFF24344F), primaryContainer=Color(0xFF244475), onPrimaryContainer=Color(0xFFDCE8FF))
             else lightColorScheme(primary=Color(0xFF28599B), surface=Color(0xFFF8FAFF), background=Color(0xFFF0F4FB),
                 surfaceVariant=Color(0xFFE2EAFA), primaryContainer=Color(0xFFD8E7FF), onPrimaryContainer=Color(0xFF112F59))
-            MaterialTheme(colorScheme = scheme) { WeatherScreen(this@MainActivity) }
+            MaterialTheme(colorScheme = scheme) {
+                val preferences = remember { getSharedPreferences("qingyu", MODE_PRIVATE) }
+                var welcomeComplete by remember { mutableStateOf(preferences.getBoolean("welcome_complete", false)) }
+                if (welcomeComplete) {
+                    WeatherScreen(this@MainActivity)
+                } else {
+                    WelcomeScreen {
+                        preferences.edit().putBoolean("welcome_complete", true).apply()
+                        welcomeComplete = true
+                    }
+                }
+            }
         }
     }
 }
