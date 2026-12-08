@@ -529,9 +529,6 @@ private struct WeatherHome: View {
                                         value: geometry.frame(in: .named("weather-home-scroll")).maxY)
                                 }.accessibilityHidden(true)
                             }
-                        if forecast.source == RegularWeatherProvider.qWeather.name {
-                            QRegularCredit(lines: forecast.attributions ?? [])
-                        }
                         if forecast.source == RegularWeatherProvider.openMeteo.name {
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 9) { openMeteoAttribution }
@@ -590,7 +587,14 @@ private struct WeatherHome: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
                         }.buttonStyle(.plain)
                     }
-                    if focused { sourceFooter }
+                    if focused {
+                        sourceFooter(DashboardWeatherCredits(
+                            weatherSource: pageReport?.source, hourlySource: pageHours?.source,
+                            weatherMetadata: pageReport?.attributions ?? [], hourlyMetadata: pageHours?.attributions ?? [],
+                            airMetadata: pageAir?.value.attributions,
+                            warningMetadata: pageWarningTime == nil ? nil : warningCredits
+                        ))
+                    }
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 18)
@@ -986,16 +990,17 @@ private struct WeatherHome: View {
         sheet = .metrics
     }
 
-    private var sourceFooter: some View {
+    private func sourceFooter(_ credits: DashboardWeatherCredits) -> some View {
         VStack(spacing: 7) {
-            let displayed = RegularWeatherProvider.allCases.filter { candidate in
-                forecast?.source == candidate.name
-                    || (candidate == .qWeather && (selectedAir != nil || activeWarningTime != nil))
+            if credits.brands.contains(.qWeather) {
+                QRegularCredit(lines: credits.qMetadata)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !displayed.isEmpty {
+            let other = credits.brands.filter { $0 != .qWeather }
+            if !other.isEmpty {
                 HStack(spacing: 10) {
-                    ForEach(displayed, id: \.self) { candidate in
-                        Link(candidate == .qWeather ? "数据由和风天气提供" : candidate.name, destination: candidate.website).font(.caption2)
+                    ForEach(other, id: \.self) { candidate in
+                        Link(candidate.name, destination: candidate.website).font(.caption2)
                     }
                 }.foregroundStyle(.white.opacity(0.85))
             }
@@ -1023,7 +1028,6 @@ private struct WeatherHome: View {
                     Text("常规天气配置：\(provider.name)")
                     if let shown = forecast {
                         Text("显示的数据：\(shown.source)")
-                        if shown.source == RegularWeatherProvider.qWeather.name { QRegularCredit(lines: shown.attributions ?? []) }
                         if let time = forecastFetchedAt { Text("天气获取于 \(DashboardTime.label(time))") }
                         if !shown.current.updated.isEmpty { Text("天气实况观测于 \(shown.current.updated)") }
                         if shown.source != RegularWeatherProvider.openMeteo.name,
@@ -1032,6 +1036,15 @@ private struct WeatherHome: View {
                         }
                     } else {
                         Text("目前没有显示天气实况")
+                    }
+                    if let hourlyPreview {
+                        Text("逐小时预报：\(hourlyPreview.source)")
+                    }
+                    let qForecast = forecast?.source == RegularWeatherProvider.qWeather.name
+                    let qHours = hourlyPreview?.source == RegularWeatherProvider.qWeather.name
+                    if qForecast || qHours {
+                        QRegularCredit(lines: (qForecast ? forecast?.attributions ?? [] : [])
+                            + (qHours ? hourlyPreview?.attributions ?? [] : []))
                     }
                     Text("最近请求时间未单独记录。").font(.footnote).foregroundStyle(.secondary)
                     if provider != .qWeather { Link("前往 \(provider.name)", destination: provider.website) }
@@ -1076,13 +1089,7 @@ private struct WeatherHome: View {
     }
 
     private func provenanceCredits(_ values: [String]) -> some View {
-        ForEach(Array(values.enumerated()), id: \.offset) { _, credit in
-            if let url = URL(string: credit), url.scheme == "https", url.host != nil {
-                Link(QWeatherAttribution.label(credit, url: url), destination: url)
-            } else {
-                Text(credit).font(.footnote).foregroundStyle(.secondary)
-            }
-        }
+        ExactQWeatherCreditLines(lines: values)
     }
 
     @MainActor private func rescheduleBriefs() {
@@ -2707,12 +2714,35 @@ struct QRegularCredit: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Link("数据由和风天气提供", destination: RegularWeatherProvider.qWeather.website)
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                if let url = URL(string: line), url.scheme == "https", url.host != nil {
-                    Link(QWeatherAttribution.label(line, url: url), destination: url)
-                } else { Text(line) }
-            }
+            ExactQWeatherCreditLines(lines: lines)
         }
-        .font(.caption2).foregroundStyle(.white.opacity(0.87))
+        .font(.footnote).foregroundStyle(.white.opacity(0.87))
+    }
+}
+
+struct ExactQWeatherCreditLines: View {
+    let lines: [String]
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    var body: some View {
+        ForEach(Array(QWeatherAttribution.exactLines(lines).enumerated()), id: \.offset) { _, line in
+            Text(Self.linked(line)).tint(.cyan)
+        }
+    }
+
+    private static func linked(_ line: String) -> AttributedString {
+        var result = AttributedString()
+        var cursor = line.startIndex
+        for match in detector?.matches(in: line, range: NSRange(line.startIndex..<line.endIndex, in: line)) ?? [] {
+            guard let url = match.url, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host != nil, let range = Range(match.range, in: line), range.lowerBound >= cursor else { continue }
+            result.append(AttributedString(String(line[cursor..<range.lowerBound])))
+            var linked = AttributedString(String(line[range]))
+            linked.link = url
+            result.append(linked)
+            cursor = range.upperBound
+        }
+        result.append(AttributedString(String(line[cursor...])))
+        return result
     }
 }

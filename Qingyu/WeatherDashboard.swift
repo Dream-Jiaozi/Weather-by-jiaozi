@@ -82,14 +82,11 @@ struct WeatherDashboard: View {
             Button(action: openHourly) {
                 VStack(alignment: .leading, spacing: 5) {
                     cardHeading("天气状况", icon: "cloud.sun", link: true)
-                    Text(hourly.map { "逐小时 · \($0.source)" }
+                    Text(hourly.map { $0.source == RegularWeatherProvider.qWeather.name ? "逐小时预报" : "逐小时 · \($0.source)" }
                          ?? (forecastLoading ? "正在读取逐小时天气…" : "逐小时预报暂无数据，点此查看或重试"))
                         .font(.caption).foregroundStyle(.white.opacity(0.76))
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if let hourly, hourly.source == RegularWeatherProvider.qWeather.name {
-                QRegularCredit(lines: hourly.attributions ?? [])
-            }
             if hourly?.source == RegularWeatherProvider.openMeteo.name {
                 Link("Open-Meteo · CC BY 4.0", destination: RegularWeatherProvider.openMeteo.website)
                     .font(.caption2).foregroundStyle(.white.opacity(0.82))
@@ -415,11 +412,7 @@ struct DashboardWarnings: View {
                     if let fetchedAt { Text("检查于 \(DashboardTime.label(fetchedAt))") }
                     if let error { Text(error).foregroundStyle(.secondary) }
                     else if alerts.isEmpty { Text(fetchedAt == nil ? "暂未获得预警数据" : "当前没有生效中的气象预警") }
-                    ForEach(Array(attributions.enumerated()), id: \.offset) { _, credit in
-                        if let url = URL(string: credit), url.scheme == "https", url.host != nil {
-                            Link(QWeatherAttribution.label(credit, url: url), destination: url)
-                        } else { Text(credit).font(.footnote).foregroundStyle(.secondary) }
-                    }
+                    ExactQWeatherCreditLines(lines: attributions)
                 }
                 ForEach(alerts) { alert in
                     VStack(alignment: .leading, spacing: 8) {
@@ -467,27 +460,13 @@ struct QWeatherAirCard: View {
                 Text("\(sample.value.displayValue) · \(sample.value.category)")
                     .font(.system(.title2, design: .rounded).weight(.semibold)).monospacedDigit()
                 DashboardAQIGauge(index: sample.value.index)
-                Text("和风天气 · 获取于 \(DashboardTime.label(sample.fetchedAt))")
+                Text("获取于 \(DashboardTime.label(sample.fetchedAt))")
                     .font(.caption).foregroundStyle(.white.opacity(0.76))
             } else {
                 Text("和风天气 · 暂无数据").font(.headline)
             }
             if let note { Text(note).font(.footnote).foregroundStyle(.white.opacity(0.78)) }
-            if let sample {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { bottomLinks }
-                    VStack(alignment: .leading, spacing: 6) { bottomLinks }
-                }
-                ForEach(Array(sample.value.attributions.enumerated()), id: \.offset) { _, credit in
-                    if let url = URL(string: credit), url.scheme == "https", url.host != nil {
-                        if url.absoluteString != attributionDestination.absoluteString && url != RegularWeatherProvider.qWeather.website {
-                            Link(credit, destination: url).font(.caption2)
-                        }
-                    } else {
-                        Text(credit).font(.caption2).foregroundStyle(.white.opacity(0.72))
-                    }
-                }
-            }
+
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14).weatherPanel(radius: 21, snowLanding: true)
@@ -505,20 +484,7 @@ struct QWeatherAirCard: View {
         }.buttonStyle(.plain)
     }
 
-    private var attributionDestination: URL {
-        sample?.value.attributions.compactMap { URL(string: $0) }.first(where: {
-            $0.scheme == "https" && $0.host.map(QWeatherAttribution.isOfficial) == true
-        }) ?? URL(string: "https://dev.qweather.com/docs/terms/attribution/")!
-    }
 
-    @ViewBuilder private var bottomLinks: some View {
-        Link(destination: RegularWeatherProvider.qWeather.website) {
-            Text("数据由和风天气提供").frame(minHeight: 44)
-        }.font(.caption2)
-        Link(destination: attributionDestination) {
-            Text("前往和风天气").frame(minHeight: 44)
-        }.font(.caption2)
-    }
 }
 
 enum DashboardTime {

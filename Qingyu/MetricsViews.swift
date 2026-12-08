@@ -59,6 +59,7 @@ struct WeatherMetricDetails: View {
                     case .sky: sky
                     }
                     if selection != .air, let source = report?.source {
+                        if source == RegularWeatherProvider.qWeather.name { QRegularCredit(lines: report?.attributions ?? []) }
                         Text("天气数据：\(source)。日出日落和月相单独注明来源。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -154,11 +155,7 @@ struct WeatherMetricDetails: View {
                     })
                 }
                 Text("数据来源：和风天气 · 中国 AQI（cn-mee）").font(.footnote).foregroundStyle(.secondary)
-                ForEach(Array(aq.attributions.enumerated()), id: \.offset) { _, entry in
-                    if let url = URL(string: entry), url.scheme == "https", url.host != nil {
-                        Link(QWeatherAttribution.label(entry, url: url), destination: url).font(.footnote)
-                    } else { Text(entry).font(.footnote).foregroundStyle(.secondary) }
-                }
+                ExactQWeatherCreditLines(lines: aq.attributions).font(.footnote)
             } else {
                 row("AQI CN", nil)
             }

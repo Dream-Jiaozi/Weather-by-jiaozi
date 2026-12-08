@@ -37,6 +37,24 @@ enum HybridTests {
         print("PASS: native page identities and settle bounds; backdrop freezes in motion and preserves old theme when next weather is unavailable")
         assert(RegularWeatherProvider.china.apiKey("china-key") == "china-key")
         assert(RegularWeatherProvider.openMeteo.apiKey("china-key") == "")
+        let qWeather = RegularWeatherProvider.qWeather.name
+        let notice = "发布机构声明：https://example.org/warning"
+        let url = "https://developer.qweather.com/attribution.html"
+        let all = DashboardWeatherCredits(weatherSource: qWeather, hourlySource: qWeather,
+            weatherMetadata: [url], hourlyMetadata: [url, notice], airMetadata: [url], warningMetadata: [notice, "其他资料"])
+        assert(all.brands == [.qWeather] && all.qMetadata == [url, notice, "其他资料"])
+        let mixed = DashboardWeatherCredits(weatherSource: RegularWeatherProvider.china.name,
+            hourlySource: RegularWeatherProvider.openMeteo.name, weatherMetadata: ["not Q"], hourlyMetadata: [],
+            airMetadata: ["  exact"], warningMetadata: nil)
+        assert(mixed.brands == [.china, .openMeteo, .qWeather] && mixed.qMetadata == ["  exact"])
+        let missing = DashboardWeatherCredits(weatherSource: nil, hourlySource: nil,
+            weatherMetadata: [url], hourlyMetadata: [], airMetadata: nil, warningMetadata: nil)
+        assert(missing.brands.isEmpty && missing.qMetadata.isEmpty)
+        let emptyWarning = DashboardWeatherCredits(weatherSource: nil, hourlySource: nil,
+            weatherMetadata: [], hourlyMetadata: [], airMetadata: nil, warningMetadata: [])
+        assert(emptyWarning.brands == [.qWeather] && emptyWarning.qMetadata.isEmpty)
+        assert(QWeatherAttribution.exactLines(["", "  ", "A", " A ", "A"]) == ["A", " A "])
+        print("PASS: exact dashboard attribution dedup, mixed and absent providers, empty confirmed warnings")
         let configuredQ = QWeatherConfig(host: "h2a9cf3mhs.xy.qweatherapi.com", key: "key-for-tests")!
         for product in QWeatherConfig.WeatherProduct.allCases {
             let request = configuredQ.forecastRequest(product, lat: 34.261, lon: 108.952)!

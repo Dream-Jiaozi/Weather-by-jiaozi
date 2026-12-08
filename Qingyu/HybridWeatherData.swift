@@ -3,7 +3,30 @@ import Foundation
 import FoundationNetworking
 #endif
 
+struct DashboardWeatherCredits: Equatable {
+    let brands: [RegularWeatherProvider]
+    let qMetadata: [String]
+
+    init(weatherSource: String?, hourlySource: String?, weatherMetadata: [String], hourlyMetadata: [String],
+         airMetadata: [String]?, warningMetadata: [String]?) {
+        let qName = RegularWeatherProvider.qWeather.name
+        brands = RegularWeatherProvider.allCases.filter {
+            $0.name == weatherSource || $0.name == hourlySource ||
+            ($0 == .qWeather && (airMetadata != nil || warningMetadata != nil))
+        }
+        qMetadata = QWeatherAttribution.exactLines(
+            (weatherSource == qName ? weatherMetadata : []) + (hourlySource == qName ? hourlyMetadata : [])
+                + (airMetadata ?? []) + (warningMetadata ?? [])
+        )
+    }
+}
+
 enum QWeatherAttribution {
+    static func exactLines(_ values: [String]) -> [String] {
+        var seen = Set<Data>()
+        return values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && seen.insert(Data($0.utf8)).inserted }
+    }
+
     static func isOfficial(_ host: String) -> Bool {
         let host = host.lowercased()
         return host == "qweather.com" || host.hasSuffix(".qweather.com")
