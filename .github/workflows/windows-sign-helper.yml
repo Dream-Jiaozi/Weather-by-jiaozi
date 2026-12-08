@@ -1,0 +1,68 @@
+name: Build Qingyu local Windows signing helper
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/qingyu-sign-win/**', '.github/workflows/windows-sign-helper.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: jveko/zsign-rs
+          ref: ecf3c3595832351217ebf85464bd89bd7da27b5f
+          path: engine
+          persist-credentials: false
+      - name: Build local signing engine
+        working-directory: engine
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked -p zsign-cli --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build helper and test profile checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory out | Out-Null
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          & $csc /nologo /optimize+ /target:exe /platform:x64 /codepage:65001 /out:out/QingyuSign.exe /reference:System.Windows.Forms.dll /reference:System.Xml.Linq.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll tools/qingyu-sign-win/Program.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./out/QingyuSign.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item engine/target/release/zsign-cli.exe out/
+          ./out/zsign-cli.exe --help | Select-String 'entitlements-dir|profile-map'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item engine/LICENSE out/LICENSE-zsign-rs.txt
+          Copy-Item tools/qingyu-sign-win/README.md out/
+      - name: Add the original IPA and pack helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          gh run download 47992459946 --repo "$env:GITHUB_REPOSITORY" --name Qingyu-unsigned-ipa --dir original
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ipa = 'original/Qingyu-unsigned.ipa'
+          $expected = '32f1565d5e37f4189996d2c15c2b07e7f8040c56cd59826cd9ff1e0693a61fac'
+          if ((Get-FileHash $ipa -Algorithm SHA256).Hash -ine $expected) { throw 'Original IPA checksum differs.' }
+          Copy-Item $ipa out/Qingyu-iOS-1.4.1-unsigned.ipa
+          # Exercise the Windows signing engine without using any certificate.
+          # This ad-hoc test artifact is never packaged or distributed.
+          ./out/zsign-cli.exe --adhoc -o adhoc-smoke.ipa $ipa
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path adhoc-smoke.ipa)) { throw 'Windows signing engine smoke failed.' }
+          Compress-Archive -Path out/* -DestinationPath Qingyu-Local-Signing-Windows-x64.zip -CompressionLevel Optimal
+          Get-FileHash Qingyu-Local-Signing-Windows-x64.zip -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Qingyu-Local-Signing-Windows-x64
+          path: Qingyu-Local-Signing-Windows-x64.zip
+          if-no-files-found: error
