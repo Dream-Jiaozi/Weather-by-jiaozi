@@ -56,10 +56,12 @@ private struct WelcomeScreen: View {
                     Text("接入华风爱科 API")
                         .font(.headline).accessibilityAddTraits(.isHeader)
                     step(1, "打开华风爱科平台，申请试用版 API 并复制你的 API Key。")
-                    step(2, "在 App 右上角打开「更多 → 数据源」，选择「华风爱科」。")
+                    step(2, "在 App 底部打开「更多 → 数据源」，选择「华风爱科」。")
                     step(3, "粘贴你的 API Key，再点击保存。")
                     Text(Self.portal.absoluteString)
                         .font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("为保证数据的更为准确，建议您采用华风天气API")
+                        .font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     Link(destination: Self.portal) {
                         Label("在浏览器打开 API 平台", systemImage: "arrow.up.right")
                             .frame(maxWidth: .infinity)
@@ -318,7 +320,8 @@ private struct WeatherHome: View {
                                          fromCN: !key.isEmpty, loading: detailRefreshing)
                 case .alerts:
                     AlertPushSettings(city: city, locationKey: reportCity.map { LoadID($0, key, revision) } == LoadID(city, key, revision) && reportKey == key ? alertQuery : nil,
-                                      currentAlerts: reportCity == city && reportKey == key ? (alerts ?? []) : [])
+                                      currentAlerts: reportCity == city && reportKey == key ? (alerts ?? []) : [],
+                                      rescheduleBriefs: rescheduleBriefs)
                 }
             }
             .task(id: LoadID(city, key, revision)) { await reload() }
@@ -330,7 +333,11 @@ private struct WeatherHome: View {
                 if phase == .active {
                     if usesLocation { positioning.refresh() }
                     push.renew()
+                    if forecast != nil { rescheduleBriefs() }
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+                rescheduleBriefs()
             }
             .onChange(of: pendingURL, initial: true) { _, value in
                 guard let url = value else { return }
@@ -476,6 +483,13 @@ private struct WeatherHome: View {
         case hours(HourlyWeatherReport?)
     }
 
+    @MainActor private func rescheduleBriefs() {
+        let selected = city
+        let matching = reportCity.map { LoadID($0, reportKey ?? "", 0) } == LoadID(selected, key, 0)
+        WeatherBriefNotifications.replace(city: selected, hourly: matching ? hourlyPreview : nil,
+                                          air: matching ? forecast?.metrics.air : nil)
+    }
+
     @MainActor private func reload() async {
         let selected = city
         let selectedKey = key
@@ -494,6 +508,7 @@ private struct WeatherHome: View {
             alerts = nil
             alertQuery = nil
             hourlyPreview = nil
+            if reportCity != nil { rescheduleBriefs() }
         }
         loading = true
         detailRefreshing = false
@@ -507,6 +522,7 @@ private struct WeatherHome: View {
                     flightTarget = nil
                     loading = false
                     detailRefreshing = false
+                    if !Task.isCancelled { rescheduleBriefs() }
                 }
             }
             do {
@@ -1016,6 +1032,7 @@ private struct AlertPushSettings: View {
     let city: City
     let locationKey: String?
     let currentAlerts: [WeatherAlert]
+    let rescheduleBriefs: () -> Void
     @EnvironmentObject private var push: PushRegistration
     @Environment(\.dismiss) private var dismiss
     @State private var server = ""
@@ -1025,6 +1042,7 @@ private struct AlertPushSettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                WeatherBriefSettings(reschedule: rescheduleBriefs)
                 LocalNotificationsSections(city: city, currentAlerts: currentAlerts)
                 if let sub = push.subscription {
                     Section("订阅地区") {

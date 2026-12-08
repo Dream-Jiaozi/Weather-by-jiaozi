@@ -73,6 +73,7 @@ struct AirQualityCN: Sendable {
     var index: Int
     var updated: String?
     var pollutants: [String: Double]
+    var observedAt: Date? = nil
 
     var category: String {
         switch index {
@@ -184,7 +185,9 @@ enum MetricsDecoder {
             guard let time = displayClock(text) else { return nil }
             return "\(text.prefix(10)) \(time)"
         }
-        return AirQualityCN(index: Int(index), updated: date, pollutants: pollutants)
+        let timestamp = valid(doc["EpochDate"], 0...9_999_999_999).map { Date(timeIntervalSince1970: $0) }
+            ?? (doc["Date"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+        return AirQualityCN(index: Int(index), updated: date, pollutants: pollutants, observedAt: timestamp)
     }
 
     static func cardinal(_ degrees: Double) -> String {
