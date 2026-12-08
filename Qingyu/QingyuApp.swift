@@ -9,20 +9,136 @@ import UserNotifications
 struct QingyuApp: App {
     @UIApplicationDelegateAdaptor(PushRegistration.self) private var pushRegistration
     @AppStorage("welcome-complete") private var welcomeComplete = false
+    @AppStorage(WeatherLegalConsent.storageKey) private var consentRecord = ""
     @State private var pendingURL: URL?
 
     var body: some Scene {
         WindowGroup {
             Group {
-                if welcomeComplete {
+                switch WeatherLegalConsent.route(welcomeComplete: welcomeComplete, stored: consentRecord) {
+                case .dashboard:
                     WeatherHome(pendingURL: $pendingURL).environmentObject(pushRegistration)
-                } else {
+                case .intro:
                     WelcomeScreen { welcomeComplete = true }
+                case .agreement:
+                    WeatherLegalScreen(onAccept: {
+                        consentRecord = WeatherLegalConsent.record(at: Date())
+                    }, onDecline: {
+                        pendingURL = nil
+                        welcomeComplete = false
+                    }, onBack: {
+                        pendingURL = nil
+                        welcomeComplete = false
+                    })
                 }
             }
             .onOpenURL { url in
                 if url.scheme == "qingyuweather" { pendingURL = url }
             }
+        }
+    }
+}
+
+
+private struct WeatherLegalScreen: View {
+    var onAccept: (() -> Void)? = nil
+    var onDecline: (() -> Void)? = nil
+    var onBack: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var showPrivacy = false
+    @State private var confirmDecline = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 19) {
+                    Text("晴屿天气 · 用户协议及免责声明")
+                        .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Text("协议版本：V1.0\n更新日期：2026年12月8日")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("重要安全提示", systemImage: "exclamationmark.shield.fill")
+                            .font(.headline).accessibilityAddTraits(.isHeader)
+                        Text(WeatherLegalCopy.safety)
+                    }
+                    .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
+                    Button { showPrivacy = true } label: {
+                        Label("查看独立隐私政策", systemImage: "hand.raised")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                    legalSections(WeatherLegalCopy.terms)
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(WeatherLegalCopy.links.indices, id: \.self) { index in
+                            let link = WeatherLegalCopy.links[index]
+                            if let url = URL(string: link.1) {
+                                Link(link.0, destination: url)
+                            }
+                        }
+                    }.font(.subheadline)
+                }
+                .padding(24).frame(maxWidth: 660).frame(maxWidth: .infinity)
+                .textSelection(.enabled)
+            }
+            .navigationTitle(onAccept == nil ? "关于与法律条款" : "使用前请阅读")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(onBack == nil ? "关闭" : "返回") {
+                        if let onBack { onBack() } else { dismiss() }
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let onAccept {
+                    VStack(spacing: 6) {
+                        Button(action: onAccept) {
+                            Text("同意并继续").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.large)
+                        .accessibilityIdentifier("legal-accept")
+                        Button("不同意，暂不使用", role: .cancel) { confirmDecline = true }
+                            .frame(minHeight: 44).accessibilityIdentifier("legal-decline")
+                    }
+                    .padding(.horizontal, 22).padding(.vertical, 7)
+                    .background(.regularMaterial)
+                }
+            }
+            .navigationDestination(isPresented: $showPrivacy) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 19) {
+                        Text("晴屿天气 · 隐私政策").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        Text("版本：V1.0\n更新日期：2026年12月8日")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        legalSections(WeatherLegalCopy.privacy)
+                        ForEach(WeatherLegalCopy.links.indices, id: \.self) { index in
+                            let link = WeatherLegalCopy.links[index]
+                            if let url = URL(string: link.1) { Link(link.0, destination: url) }
+                        }
+                    }
+                    .padding(24).frame(maxWidth: 660).frame(maxWidth: .infinity)
+                    .textSelection(.enabled)
+                }
+                .navigationTitle("隐私政策").navigationBarTitleDisplayMode(.inline)
+            }
+            .confirmationDialog("不同意将返回欢迎页，不会进入天气页面。", isPresented: $confirmDecline,
+                                titleVisibility: .visible) {
+                Button("不同意并返回", role: .destructive) { onDecline?() }
+                Button("继续阅读", role: .cancel) {}
+            }
+        }
+    }
+
+    private func legalSections(_ sections: [(String, String)]) -> some View {
+        ForEach(sections.indices, id: \.self) { index in
+            let section = sections[index]
+            VStack(alignment: .leading, spacing: 6) {
+                Text(section.0).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(section.1).font(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -165,7 +281,7 @@ private struct WeatherHome: View {
     @EnvironmentObject private var push: PushRegistration
     @StateObject private var positioning = CurrentPosition()
     @State private var savedCity = SavedCity.load()
-    @AppStorage("follow-device-weather-location") private var usesLocation = true
+    @AppStorage("follow-device-weather-location") private var usesLocation = false
     @State private var alerts: [WeatherAlert]?
     @State private var warningCredits: [String] = []
     private var city: City { (usesLocation ? positioning.city : nil) ?? savedCity }
@@ -235,7 +351,7 @@ private struct WeatherHome: View {
     }
 
     enum Panel: String, Identifiable {
-        case cities, sources, alerts, hourly, metrics, warnings
+        case cities, sources, alerts, hourly, metrics, warnings, about
         var id: String { rawValue }
     }
 
@@ -454,6 +570,8 @@ private struct WeatherHome: View {
                     WeatherMetricDetails(selection: $metricSelection, city: city.name, report: forecast,
                                          local: HybridStores.withAstronomy(WeatherMetrics(), city: city),
                                          airSample: selectedAir, airNote: airReadout, loading: detailRefreshing)
+                case .about:
+                    WeatherLegalScreen()
                 case .alerts:
                     AlertPushSettings(city: city,
                                       currentAlerts: activeAlerts,
@@ -571,6 +689,7 @@ private struct WeatherHome: View {
                     .disabled(loading)
                 Button { sheet = .sources } label: { Label("数据源", systemImage: "slider.horizontal.3") }
                 Button { sheet = .alerts } label: { Label("通知与预警", systemImage: "bell") }
+                Button { sheet = .about } label: { Label("关于与法律条款", systemImage: "info.circle") }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 23, weight: .medium))
                     .frame(width: 46, height: 44).contentShape(Rectangle()).dashboardGlass(allowGlass)
@@ -1348,7 +1467,8 @@ private final class PushRegistration: NSObject, UIApplicationDelegate, UNUserNot
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .list, .sound])
+        let accepted = WeatherLegalConsent.isAccepted(UserDefaults.standard.string(forKey: WeatherLegalConsent.storageKey) ?? "")
+        completionHandler(accepted ? [.banner, .list, .sound] : [])
     }
 
     func renew() {
@@ -1906,4 +2026,41 @@ private struct HourlyDetail: View {
         guard let value else { return "—" }
         return value.formatted(.number.precision(.fractionLength(0...2))) + "°"
     }
+}
+
+
+private enum WeatherLegalCopy {
+    static let safety = "天气数据仅供参考，不替代官方气象与应急指令。请重点阅读第四、第五、第六与第十二条。"
+    static let terms: [(String, String)] = [
+        ("第一条　总则", "晴屿天气由 Dream-Jiaozi 独立开发，为个人非商业性气象信息查询工具，供学习、研究及日常参考。本应用不由国家气象主管机构或所属气象台站运营，不是官方气象信息发布平台，也不代表任何政府机关、气象机构或数据服务提供商。使用前请阅读本协议，尤其是信息准确性、预警、高风险活动和责任限制条款。不同意时可以返回或停止使用。"),
+        ("第二条　服务性质及使用范围", "本应用获取、展示、整理、按需缓存第三方气象资料，并提供辅助估算，不自行制作或以发布主体身份发布公众气象预报、灾害性天气警报或气象灾害预警。本应用不能替代专业监测设备、应急系统、医疗或公共安全系统。未经相关权利人许可，不得转售第三方气象数据，或将服务用于未经许可的商业用途。通过私下交付获得的安装包，请勿擅自转发；对项目中按 MIT 许可开放的源码，权利和条件仍以其 MIT 许可为准，本协议不另行限制该许可授予的权利。"),
+        ("第三条　数据来源及知识产权", "中国天气（华风爱科）提供可选的实况和预报；Open-Meteo 是无需 Key 的另一项可选天气来源，可在其授权范围内提供常规天气及相应指标。选择哪一项、实际显示何种指标及哪一来源提供该指标，以应用标注为准，并不默认在服务失败时自动换源。空气质量及气象预警由和风天气（QWeather）提供，预警发布机构以原文为准。日出日落和月相是本机估算。数据、商标与标识的权利归各权利人；Open-Meteo 数据采用 CC BY 4.0 许可。使用第三方数据不代表第三方对本应用认证、担保或背书；数据及接口使用同时受其适用条款约束。"),
+        ("第四条　气象信息准确性声明", "气象信息具有预测性、时效性和地域性，仅供参考。观测、模型、位置精度、传输、第三方服务、缓存、本地估算等因素可能造成误差、延迟、缺失或更新失败；不同来源的数值也可能不同。在法律允许范围内，本应用不保证信息绝对准确、完整、即时或持续可用。"),
+        ("第五条　气象灾害预警特别声明", "本应用不是官方应急预警系统，不应作为接收灾害预警的唯一渠道。首页摘要不是预警原文。点开详情可查看接口提供的预警正文、发布机构、发布时间及有效期等信息（以服务实际返回为准）。通知可能因网络、接口更新、后台限制、电量或权限而延迟、遗漏或无法送达。未显示预警不代表没有风险；遇到暴雨、洪涝、台风、雷电、暴雪等危险情况，请以当地气象主管机构、应急管理部门及其他有权机关发布的信息和指令为准。"),
+        ("第六条　高风险活动及使用限制", "本应用信息不得作为危及生命安全、重大财产安全或专业决策的唯一依据，包括航空、航海、探险登山、应急救援、医疗、施工及农业重大决策。须结合现场情况、专业意见及官方信息判断。"),
+        ("第七条　网络连接及本地缓存", "核心天气查询由客户端直接访问第三方，不依赖开发者运营的业务后端；如设备上仍配置旧版独立推送，则该项由用户另行配置的服务处理。获取最新天气需要联网。网络故障、认证失败或额度耗尽时，可能无法更新，并可能展示明确标识的本机缓存。请核对数据时间和有效期。本应用不保证后台、休眠、关机或进程终止后刷新或送达通知。"),
+        ("第八条　第三方服务及接口限制", "第三方可能修改接口、授权、收费、频率及可用范围，也可能暂停服务。本应用不能控制第三方服务运行，不作超出自身控制的保证。服务异常造成的损失，依实际原因、各方过错及适用法律确定。"),
+        ("第九条　隐私及数据处理", "本应用不设置开发者运营的用户账号。天气查询会按功能和数据源使用必要的城市标识、地点搜索词或坐标；自动定位须经系统授权，也可手动选城市。第三方可能处理 IP、请求时间及必要的网络信息。数据接收方、用途、本机保存及权限管理见独立《隐私政策》。同意本协议不等于授予定位或通知权限。"),
+        ("第十条　API 凭据及使用安全", "请妥善保管你的 API Key、令牌及其他认证凭据。不得未经授权获取、使用、传播、出售他人的凭据，恶意消耗额度或规避服务限制。自行管理的凭据产生的费用，按服务商规则及实际使用处理。"),
+        ("第十一条　不可抗力及服务中断", "自然灾害、通信或基础设施故障、第三方中断或政策调整等可能导致部分或全部功能不可用。构成不可抗力时依法按影响范围处理；其他情形依原因、过错及适用法律确定责任。"),
+        ("第十二条　责任限制", "在法律允许的范围内，开发者不对非因自身过错造成的数据偏差、服务或网络异常、用户不当使用等相应损失承担赔偿责任；具体责任依法按实际情况和各方过错认定。本协议不排除或限制依法不得排除的责任，包括依法应承担的人身损害责任，以及因故意或重大过失造成他人财产损失的责任；也不排除用户依法享有的权利，不免除开发者依法应承担的民事、行政或刑事责任。"),
+        ("第十三条　服务变更及终止", "开发者可能因技术、授权、法规或维护能力调整功能、停止维护或终止服务，并依法履行义务。本应用不承诺永久维护或固定期限的技术支持。你可随时停止使用或卸载。"),
+        ("第十四条　协议修改", "法律法规、功能或授权条件变化时，协议可能修订。涉及重大权益的修改将适当提示，并在依法需要时重新取得同意。协议版本和同意时间仅保存在设备上。"),
+        ("第十五条　法律适用及争议解决", "本协议适用中华人民共和国大陆地区法律，法律另有强制性规定的除外。争议可先协商；协商不成可依法向有管辖权的人民法院起诉。部分条款无效或不可执行，不影响其他合法有效条款的效力。"),
+        ("第十六条　第三方服务协议", "中国天气 API 授权以你在平台取得的授权及其有效条款为准。和风天气的品牌归因和接口要求的内容，在相关数据视图中按规则显示。Open-Meteo 免费接口限非商业用途，使用其数据需要遵守 CC BY 4.0。文末链接可查阅相关资料。")
+    ]
+    static let privacy: [(String, String)] = [
+        ("一、适用范围", "本政策说明由 Dream-Jiaozi 独立开发的晴屿天气如何使用查询参数和设备权限。应用没有开发者运营的登录账号，不通过开发者自建业务后端集中收集天气查询。用户主动打开第三方网页或配置独立服务时，相关处理另受该第三方或该服务管理者的规则约束。"),
+        ("二、地点、定位及第三方请求", "• 手动选城市即可查天气，不必开启设备定位。仅在你单独启用定位并允许系统权限后，应用才使用设备提供的位置来选当前地区和查天气。关闭定位后可继续手动选城市。\n• 中国天气（华风爱科）：启用该天气来源或用其联网搜地名时，可接收城市标识、搜索关键词或经纬度及你配置的中国天气认证凭据，用于搜地区、实况、预报等功能。\n• Open-Meteo：选择该天气来源时接收用于天气查询的经纬度和必要请求参数；使用其在线地名搜索时接收搜索词和国家或地区限定参数。它不接收你的中国天气或和风天气 Key。\n• 和风天气：配置该服务后，接收用于空气质量及预警查询的坐标、必要的查询参数和你的和风天气凭据。应用按各接口实现对部分坐标作取整；即便取整，坐标仍是位置相关信息。\n• 外部服务通常可从连接获知 IP 和请求时间；其留存和使用由各服务按自己的政策、合同和法规处理。通过文末链接可查服务资料。日出日落和月相由本机估算，本地计算本身不要求发送坐标。\n• iOS 若仍保留早期的独立自托管推送设置，只有用户专门配置、调用该旧服务时，才会涉及把通知设备令牌和订阅所需地点等参数给该服务。它不是当前和风预警查询的必要条件，系统通知授权也不等于启用该旧服务。"),
+        ("三、设备内保存", "城市与偏好、必要的天气和预警缓存、通知安排以及协议同意版本和时间保存在设备内，以便恢复设置和在短时断网时展示有明确时间的缓存。缓存更新周期不是服务器保存期限。配置的 API 凭据保存在设备的受保护存储中（Android 由 Keystore 支持加密，iOS 使用 Keychain；可用性受系统和签名限制）。启用小组件时，支持的配置和显示数据可由系统允许的方式在本机应用与小组件之间共享；这不等于上传到开发者服务器。"),
+        ("四、通知", "仅在你单独授予系统权限并启用相关功能时，应用才请求显示天气报或预警通知。可在应用或系统设置中关闭通知或相关计划。设备系统、网络及数据更新限制可能影响通知送达。通知权限不影响手动天气查询。"),
+        ("五、管理与删除", "可在应用设置中更改城市、移除已填 API Key、关闭天气报；可在系统设置中撤回定位和通知权限。Android 可通过清除应用数据删除本机应用记录；iOS 可在应用内先清除凭据再卸载，系统钥匙串内容可能在卸载后保留。已发送到第三方的数据，由该第三方按其政策管理；如需查询或删除，应通过该服务的渠道办理。应用权限和数据用途有重要变化时，会适当提示并在依法需要时取得同意。"),
+        ("六、联系与外部资料", "可通过你获取此安装包时与开发者沟通的渠道联系 Dream-Jiaozi。反馈时请勿公开发送 API Key、精确住址、定位截图或其他敏感信息。下列外部链接由相应服务提供，打开网页后按其规则处理。")
+    ]
+    static let links: [(String, String)] = [
+        ("中国天气 API 文档", "https://apidoc.weathercn.com/"),
+        ("和风天气开发者服务条款", "https://dev.qweather.com/docs/terms/"),
+        ("Open-Meteo 服务条款及隐私政策", "https://open-meteo.com/en/terms"),
+        ("CC BY 4.0 许可协议", "https://creativecommons.org/licenses/by/4.0/")
+    ]
 }

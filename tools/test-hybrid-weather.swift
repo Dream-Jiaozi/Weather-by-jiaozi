@@ -88,6 +88,19 @@ enum HybridTests {
 
         let suite = "QingyuHybridTest-" + UUID().uuidString
         let now = Date(timeIntervalSince1970: 1_800_000_000)
+        assert(WeatherLegalConsent.route(welcomeComplete: false, stored: "") == .intro)
+        assert(WeatherLegalConsent.route(welcomeComplete: true, stored: "") == .agreement)
+        assert(WeatherLegalConsent.route(welcomeComplete: true, stored: "0.9|1800000000") == .agreement)
+        assert(WeatherLegalConsent.route(welcomeComplete: false, stored: "1.0|nan") == .intro)
+        assert(WeatherLegalConsent.route(welcomeComplete: true, stored: "1.0|0") == .agreement)
+        let granted = WeatherLegalConsent.record(at: now)
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(granted, forKey: WeatherLegalConsent.storageKey)
+        let stored = UserDefaults(suiteName: suite)?.string(forKey: WeatherLegalConsent.storageKey)
+        assert(stored == "1.0|1800000000.0")
+        assert(WeatherLegalConsent.route(welcomeComplete: true, stored: stored ?? "") == .dashboard)
+        assert(WeatherLegalConsent.route(welcomeComplete: false, stored: stored ?? "") == .dashboard)
+        print("PASS: legal onboarding route, previous welcome is not consent, exact-version timestamp persistence")
         let store = WeatherModuleCache<AirQualityCN>("aqi", suiteName: suite)
         let saved = await store.write("city-A+credential-a", value: sample, now: now)
         assert(saved.fresh(at: now.addingTimeInterval(3599), ttl: 3600))

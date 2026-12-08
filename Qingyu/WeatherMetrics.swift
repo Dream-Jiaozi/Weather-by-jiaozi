@@ -346,3 +346,27 @@ enum WeatherPageDeck {
         return (0..<count).contains(target) ? target : nil
     }
 }
+
+
+enum WeatherLegalConsent {
+    static let storageKey = "weather-legal-consent"
+    static let version = "1.0"
+
+    enum Route { case intro, agreement, dashboard }
+
+    static func record(at acceptedAt: Date) -> String {
+        "\(version)|\(acceptedAt.timeIntervalSince1970)"
+    }
+
+    static func isAccepted(_ stored: String) -> Bool {
+        let pieces = stored.split(separator: "|", omittingEmptySubsequences: false)
+        guard pieces.count == 2, pieces[0] == version,
+              let timestamp = Double(pieces[1]), timestamp.isFinite, timestamp > 0 else { return false }
+        return true
+    }
+
+    static func route(welcomeComplete: Bool, stored: String) -> Route {
+        if isAccepted(stored) { return .dashboard }
+        return welcomeComplete ? .agreement : .intro
+    }
+}
