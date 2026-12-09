@@ -311,8 +311,9 @@ private struct WeatherHome: View {
     @State private var warningToken: UUID?
     @State private var alertRecordScope: String?
     @State private var storedForecast: Forecast?
+    private var currentWeatherScopeMatches: Bool { reportTarget == LoadID(city, regularIdentity, provider, 0) }
     private var forecast: Forecast? {
-        get { reportTarget == LoadID(city, regularIdentity, provider, 0) ? storedForecast : nil }
+        get { currentWeatherScopeMatches ? storedForecast : nil }
         nonmutating set { storedForecast = newValue }
     }
     @State private var failure: String?
@@ -511,18 +512,24 @@ private struct WeatherHome: View {
     private func unifiedWeatherPage(_ slot: WeatherNativeDeck.Slot) -> some View {
         let focused = slot == selectedNativeTab
         let pageCity = nativePageCity(slot) ?? (focused ? city : nil)
-        let pageReport = focused ? forecast : pageCity.flatMap(nativePageSample)?.value
-        let pageHours = focused ? hourlyPreview : pageCity.flatMap(nativeHoursSample)?.value
-        let pageAir = focused ? selectedAir : pageCity.flatMap(nativeAirSample)
+        let liveMatches = focused && currentWeatherScopeMatches
+        let cachedReport = pageCity.flatMap(nativePageSample)
+        let pageReport = (liveMatches ? forecast : nil) ?? cachedReport?.value
+        let pageHours = (liveMatches ? hourlyPreview : nil) ?? pageCity.flatMap(nativeHoursSample)?.value
+        let pageAir = (focused ? selectedAir : nil) ?? pageCity.flatMap(nativeAirSample)
         let warningSample = pageCity.flatMap(nativeWarningSample)
-        let pageAlerts = focused ? activeAlerts : (warningSample?.value.alerts ?? []).filter { $0.expiresAt.map { $0 > .now } ?? true }
-        let pageWarningTime = focused ? activeWarningTime : warningSample?.fetchedAt
+        let useLiveWarnings = focused && activeWarningTime != nil
+        let pageAlerts = useLiveWarnings ? activeAlerts : (warningSample?.value.alerts ?? []).filter { $0.expiresAt.map { $0 > .now } ?? true }
+        let pageWarningTime = (useLiveWarnings ? activeWarningTime : nil) ?? warningSample?.fetchedAt
+        let pageWarningCredits = useLiveWarnings ? warningCredits : warningSample?.value.attributions ?? []
+        let phase = WeatherNoReportPhase(focused: focused, scopeMatches: liveMatches, loading: loading,
+                                         needsKey: needsWeatherKey, failed: liveMatches && failure != nil)
         let pageRawName = pageCity?.name ?? "当前位置"
         let pageUsesLocation = slot == .location
         return ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let forecast = pageReport {
-                        hero(forecast, showing: pageCity ?? city, location: pageUsesLocation && pageCity != nil)
+                        hero(forecast, showing: pageCity ?? city, location: pageUsesLocation && nativePageCity(.location) != nil)
                             .background {
                                 GeometryReader { geometry in
                                     Color.clear.preference(key: DashboardOffsetKey.self,
@@ -536,12 +543,18 @@ private struct WeatherHome: View {
                             }.font(.caption2).foregroundStyle(.white.opacity(0.85))
                         }
                     }
+                    if pageReport == nil {
+                        VStack(spacing: 6) {
+                            Text(pageRawName).font(.largeTitle)
+                            Text(phase.subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.78))
+                        }.frame(maxWidth: .infinity).padding(.vertical, 8)
+                    }
                     if focused && usesLocation && !showingLocation {
                         Label(positioning.status, systemImage: "location")
                             .font(.footnote).padding(12).weatherPanel(radius: 16)
                             .accessibilityElement(children: .combine)
                     }
-                    if focused, let failure {
+                    if liveMatches, let failure {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(forecast == nil ? "暂时没取到天气" : "刷新失败，仍显示上次数据", systemImage: "exclamationmark.circle")
                                 .font(.headline)
@@ -571,17 +584,12 @@ private struct WeatherHome: View {
                                          openAlerts: { sheet = .warnings }, openHourly: showHourly,
                                          openMetrics: openMetric)
                     } else {
-                        if !focused || (loading && !needsWeatherKey) {
-                            VStack(spacing: 12) {
-                                Text(pageRawName).font(.largeTitle)
-                                Text("读取天气…").font(.subheadline).foregroundStyle(.white.opacity(0.78))
-                            }.frame(maxWidth: .infinity).padding(.vertical, 8)
-                        } else if needsWeatherKey {
+                        if focused && needsWeatherKey {
                             Button { sheet = .sources } label: {
                                 Label(provider == .qWeather ? "配置和风天气 API Host 和 Key" : "配置中国天气 API Key", systemImage: "key")
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
                             }.buttonStyle(.plain)
-                        } else {
+                        } else if focused && (pageHours != nil || phase == .unavailable || phase == .failed) {
                             hourlyButton
                         }
                         CompactWarningCard(alerts: pageAlerts, fetchedAt: pageWarningTime, stale: (pageWarningTime.map { Date.now.timeIntervalSince($0) >= HybridStores.warningTTL } ?? false) || (focused && warningsError != nil)) { sheet = .warnings }
@@ -599,7 +607,7 @@ private struct WeatherHome: View {
                             TimelineView(.periodic(from: .now, by: 30)) { context in
                                 let hasVisibleWarning = pageAlerts.contains { $0.expiresAt.map { $0 > context.date } ?? true }
                                 dashboardSourceFooter(report: pageReport, hours: pageHours, air: pageAir,
-                                                      warningCredits: hasVisibleWarning ? warningCredits : nil)
+                                                      warningCredits: hasVisibleWarning ? pageWarningCredits : nil)
                             }
                         }
                     }
@@ -759,17 +767,18 @@ private struct WeatherHome: View {
 
     private func makeWeatherPage(_ slot: WeatherNativeDeck.Slot) -> WeatherPagerContent {
         let focused = slot == selectedNativeTab
-        let pageCity = nativePageCity(slot)
+        let pageCity = nativePageCity(slot) ?? (focused ? city : nil)
+        let liveMatches = focused && currentWeatherScopeMatches
         let forecastAt = pageCity.flatMap(nativePageSample)?.fetchedAt
         let hoursAt = pageCity.flatMap(nativeHoursSample)?.fetchedAt
         let presentation = WeatherPagerPresentationKey(slot: slot, city: pageCity?.id,
              provider: provider.rawValue, focus: focused,
-             weatherAt: focused ? forecastFetchedAt : forecastAt,
-             hourlyAt: focused ? selectedHoursAt : hoursAt,
-             airAt: focused ? selectedAir?.fetchedAt : pageCity.flatMap(nativeAirSample)?.fetchedAt,
-             warningsAt: focused ? activeWarningTime : pageCity.flatMap(nativeWarningSample)?.fetchedAt,
+             weatherAt: (liveMatches ? forecastFetchedAt : nil) ?? forecastAt,
+             hourlyAt: (liveMatches ? selectedHoursAt : nil) ?? hoursAt,
+             airAt: (focused ? selectedAir?.fetchedAt : nil) ?? pageCity.flatMap(nativeAirSample)?.fetchedAt,
+             warningsAt: (focused ? activeWarningTime : nil) ?? pageCity.flatMap(nativeWarningSample)?.fetchedAt,
              focusedDetails: focused ? [
-                airReadout ?? "", failure ?? "", warningsError ?? "", String(loading),
+                airReadout ?? "", failure ?? "", warningsError ?? "", String(liveMatches), String(loading),
                 String(detailRefreshing), String(needsWeatherKey), positioning.status, String(compactHero),
                 String(scenePhase == .active), String(sheet == nil), String(reduceMotion)
              ] : [])
@@ -837,27 +846,34 @@ private struct WeatherHome: View {
             positioning.activate(ask: true)
         case .saved:
             guard let next = nativePageCity(page) else { return }
-            positioning.deactivate()
+            positioning.deactivate(keepAuthorizedFix: true)
             usesLocation = false
             savedCity = next
             SavedCity.save(next)
         }
         if let scope = airScope {
-            airRecordScope = scope
-            airRecord = nativeAirCache[scope]
+            let sample = nativeAirSample(city)
+            if airRecordScope != scope || (sample.map { $0.fetchedAt > (airRecord?.fetchedAt ?? .distantPast) } ?? false) {
+                airRecordScope = scope
+                airRecord = sample
+            }
         }
         if let scope = warningScope {
-            alertRecordScope = scope
             let batch = nativeWarningSample(city)
-            alerts = batch?.value.alerts
-            warningsFetchedAt = batch?.fetchedAt
-            warningCredits = batch?.value.attributions ?? []
+            if alertRecordScope != scope || (batch.map { $0.fetchedAt > (warningsFetchedAt ?? .distantPast) } ?? false) {
+                alertRecordScope = scope
+                alerts = batch?.value.alerts
+                warningsFetchedAt = batch?.fetchedAt
+                warningCredits = batch?.value.attributions ?? []
+            }
         }
         airError = nil; warningsError = nil
         let hours = nativeHoursSample(city)
-        hourlyPreview = hours?.value
-        selectedHoursAt = hours?.fetchedAt
-        if let snapshot = nativePageSample(city) {
+        if !currentWeatherScopeMatches || (hours.map { $0.fetchedAt > (selectedHoursAt ?? .distantPast) } ?? false) {
+            hourlyPreview = hours?.value
+            selectedHoursAt = hours?.fetchedAt
+        }
+        if let snapshot = nativePageSample(city), !currentWeatherScopeMatches || snapshot.fetchedAt > (forecastFetchedAt ?? .distantPast) {
             var report = snapshot.value
             report.metrics = HybridStores.withAstronomy(report.metrics, city: city)
             reportTarget = LoadID(city, regularIdentity, provider, 0)
@@ -1979,6 +1995,11 @@ private final class CurrentPosition: NSObject, ObservableObject, CLLocationManag
     private var inFlight = false
     private var awaitingPermission = false
     private var enabled = false
+    private var fixGeneration: UInt64 = 0
+
+    private var locationAuthorized: Bool {
+        manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse
+    }
 
     override init() {
         super.init()
@@ -1991,13 +2012,14 @@ private final class CurrentPosition: NSObject, ObservableObject, CLLocationManag
         refresh(ask: ask, force: force)
     }
 
-    func deactivate() {
+    func deactivate(keepAuthorizedFix: Bool = false) {
         enabled = false
+        fixGeneration &+= 1
         inFlight = false
         manager.stopUpdatingLocation()
         geocoder.cancelGeocode()
         lastRequest = .distantPast
-        city = nil
+        if !WeatherLocationFixPolicy.retain(authorised: locationAuthorized, pagingAway: keepAuthorizedFix) { city = nil }
     }
 
     private func refresh(ask: Bool = false, force: Bool = false) {
@@ -2026,12 +2048,18 @@ private final class CurrentPosition: NSObject, ObservableObject, CLLocationManag
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         if manager.authorizationStatus != .notDetermined { awaitingPermission = false }
+        if !locationAuthorized {
+            fixGeneration &+= 1
+            geocoder.cancelGeocode()
+            city = nil
+        }
         refresh()
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         inFlight = false
-        guard enabled, let point = locations.last, point.horizontalAccuracy >= 0,
+        guard WeatherLocationFixPolicy.acceptCallback(active: enabled, authorised: locationAuthorized),
+              let point = locations.last, point.horizontalAccuracy >= 0,
               CLLocationCoordinate2DIsValid(point.coordinate),
               abs(point.timestamp.timeIntervalSinceNow) < 600 else {
             if city == nil { status = "暂时没有可用的定位，显示常用城市。" }
@@ -2041,11 +2069,15 @@ private final class CurrentPosition: NSObject, ObservableObject, CLLocationManag
         let lon = (point.coordinate.longitude * 100).rounded() / 100
         let previous = city
         if previous?.lat == lat && previous?.lon == lon { return }
+        fixGeneration &+= 1
+        let generation = fixGeneration
         geocoder.cancelGeocode()
         city = City(name: "本地天气", region: "", lat: lat, lon: lon)
         Task { @MainActor in
             let results = try? await geocoder.reverseGeocodeLocation(CLLocation(latitude: lat, longitude: lon), preferredLocale: Locale(identifier: "zh_CN"))
-            guard enabled, city?.lat == lat, city?.lon == lon, let place = results?.first else { return }
+            guard WeatherLocationFixPolicy.acceptCallback(active: enabled, authorised: locationAuthorized),
+                  generation == fixGeneration, city?.lat == lat, city?.lon == lon,
+                  let place = results?.first else { return }
             let name = place.locality ?? place.subAdministrativeArea ?? place.administrativeArea ?? "本地天气"
             let region = place.subLocality ?? place.administrativeArea ?? ""
             city = City(name: name, region: region, lat: lat, lon: lon)

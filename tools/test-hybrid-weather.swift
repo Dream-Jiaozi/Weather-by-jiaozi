@@ -3,6 +3,19 @@ import Foundation
 @main
 enum HybridTests {
     static func main() async throws {
+        assert(WeatherLocationFixPolicy.retain(authorised: true, pagingAway: true))
+        assert(!WeatherLocationFixPolicy.retain(authorised: true, pagingAway: false))
+        assert(!WeatherLocationFixPolicy.retain(authorised: false, pagingAway: true))
+        assert(!WeatherLocationFixPolicy.acceptCallback(active: false, authorised: true))
+        assert(!WeatherLocationFixPolicy.acceptCallback(active: true, authorised: false))
+        assert(WeatherLocationFixPolicy.acceptCallback(active: true, authorised: true))
+        assert(WeatherNoReportPhase(focused: true, scopeMatches: false, loading: false,
+                                   needsKey: false, failed: true) == .loading)
+        assert(WeatherNoReportPhase(focused: true, scopeMatches: true, loading: false,
+                                   needsKey: false, failed: false) == .unavailable)
+        assert(WeatherNoReportPhase(focused: true, scopeMatches: true, loading: false,
+                                   needsKey: true, failed: false) == .needsSetup)
+        print("PASS: paging retains entitled location cache, privacy-off/revocation clears, inactive callbacks and wrong-city flags rejected")
         let largerDeck = WeatherNativeDeck(savedIDs: (0..<9).map { "old\($0)" } + ["a", "b", "a", "c", "d", ""] )
         assert(largerDeck.slots.count == 13 && Array(largerDeck.slots.suffix(4)) == [.saved("b"), .saved("a"), .saved("c"), .saved("d")])
         let deck = WeatherNativeDeck(savedIDs: ["a", "b", "a", "c", "d", ""])

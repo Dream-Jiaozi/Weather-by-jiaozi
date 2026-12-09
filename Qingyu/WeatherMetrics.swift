@@ -420,3 +420,28 @@ struct WeatherPagerPresentationKey: Equatable {
     let warningsAt: Date?
     let focusedDetails: [String]
 }
+
+enum WeatherNoReportPhase: Equatable {
+    case loading, needsSetup, unavailable, failed
+
+    init(focused: Bool, scopeMatches: Bool, loading: Bool, needsKey: Bool, failed: Bool) {
+        if !focused { self = .loading }
+        else if needsKey { self = .needsSetup }
+        else if !scopeMatches || loading { self = .loading }
+        else if failed { self = .failed }
+        else { self = .unavailable }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .loading: "读取天气…"
+        case .needsSetup: "尚未配置常规天气数据源"
+        case .failed, .unavailable: "暂未获取常规天气"
+        }
+    }
+}
+
+enum WeatherLocationFixPolicy {
+    static func retain(authorised: Bool, pagingAway: Bool) -> Bool { authorised && pagingAway }
+    static func acceptCallback(active: Bool, authorised: Bool) -> Bool { active && authorised }
+}
