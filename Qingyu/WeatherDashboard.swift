@@ -20,6 +20,11 @@ struct WeatherDashboard: View {
     let openHourly: () -> Void
     let openMetrics: (MetricGroup) -> Void
     @Environment(\.dynamicTypeSize) private var type
+    @ScaledMetric(relativeTo: .caption) private var hourColumnWidth: CGFloat = 52
+    @ScaledMetric(relativeTo: .title3) private var hourDryHeight: CGFloat = 25
+    @ScaledMetric(relativeTo: .title3) private var hourWetHeight: CGFloat = 39
+    @ScaledMetric(relativeTo: .title3) private var dailyRowHeight: CGFloat = 38
+    @ScaledMetric(relativeTo: .subheadline) private var dailyIconWidth: CGFloat = 34
 
     private var metrics: WeatherMetrics { report.metrics }
     private var today: DailyMetricReport? {
@@ -80,7 +85,9 @@ struct WeatherDashboard: View {
     }
 
     private var hourlyRail: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let items = forecastHours(hourly)
+        let hasPrecipitation = items.contains { $0.chance != nil }
+        return VStack(alignment: .leading, spacing: 7) {
             Button(action: openHourly) {
                 VStack(alignment: .leading, spacing: 5) {
                     cardHeading("天气状况", icon: "cloud.sun", link: true)
@@ -96,8 +103,8 @@ struct WeatherDashboard: View {
             Divider().overlay(.white.opacity(0.12)).accessibilityHidden(true)
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 4) {
-                    ForEach(forecastHours(hourly)) { item in
-                        Button(action: openHourly) { hourTile(item) }.buttonStyle(.plain)
+                    ForEach(items) { item in
+                        Button(action: openHourly) { hourTile(item, hasPrecipitation: hasPrecipitation) }.buttonStyle(.plain)
                     }
                 }
             }
@@ -106,16 +113,25 @@ struct WeatherDashboard: View {
         .padding(14).weatherPanel(radius: 21, snowLanding: true)
     }
 
-    private func hourTile(_ item: HourItem) -> some View {
-        VStack(spacing: 6) {
-            Text(item.title).font(.caption.weight(.semibold)).monospacedDigit()
-            Image(systemName: item.icon).symbolRenderingMode(.multicolor)
-                .font(.title3).foregroundStyle(item.tint).frame(height: 25)
-            Text(item.chance.map { "\($0)%" } ?? " ").font(.caption2.weight(.semibold)).foregroundStyle(.cyan)
-                .accessibilityHidden(true)
+    private func hourTile(_ item: HourItem, hasPrecipitation: Bool) -> some View {
+        VStack(spacing: 4) {
+            Text(item.title).font(.caption.weight(.medium)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.8)
+            // The icon group is centred. With no wet hours there is no probability row at all.
+            VStack(spacing: 1) {
+                Image(systemName: item.icon).symbolRenderingMode(.multicolor)
+                    .font(.title3).foregroundStyle(item.tint)
+                if let chance = item.chance {
+                    Text("\(chance)%").font(.caption2.weight(.semibold)).foregroundStyle(.cyan)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: hasPrecipitation ? hourWetHeight : hourDryHeight, alignment: .center)
             Text(item.value).font(.subheadline.weight(.semibold)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.68)
         }
-        .frame(minWidth: 51).padding(.vertical, 4).contentShape(Rectangle())
+        .frame(width: hourColumnWidth)
+        .padding(.vertical, 3).contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.title + "，" + item.description + "，" + item.value + (item.chance.map { "，降水概率 \($0)%" } ?? ""))
     }
@@ -125,25 +141,28 @@ struct WeatherDashboard: View {
         let floor = displayed.map(\.low).min() ?? 0
         let top = max(floor + 1, displayed.map(\.high).max() ?? 1)
         return VStack(alignment: .leading, spacing: 0) {
-            cardHeading("\(displayed.count) 天预报", icon: "calendar", link: false).padding(.bottom, 10)
+            cardHeading("\(displayed.count) 天预报", icon: "calendar", link: false).padding(.bottom, 8)
             ForEach(displayed) { day in
                 let label = DashboardCalendar.weekday(day.date)
                 let current = label == "今天" ? report.current.temp : nil
-                Divider().overlay(.white.opacity(0.10)).accessibilityHidden(true)
+                let chance = DashboardWeatherPresentation.visibleChance(day.rain, icon: day.icon)
+                Divider().overlay(.white.opacity(0.12)).accessibilityHidden(true)
                 HStack(spacing: 7) {
                     Text(label).fontWeight(.medium).frame(minWidth: 36, alignment: .leading)
-                    VStack(spacing: 2) {
-                        Image(systemName: symbol(day.icon)).symbolRenderingMode(.multicolor)
-                        Text(DashboardWeatherPresentation.visibleChance(day.rain, icon: day.icon).map { "\($0)%" } ?? " ")
-                            .font(.caption2.weight(.semibold)).foregroundStyle(.cyan).accessibilityHidden(true)
+                    VStack(spacing: 1) {
+                        Image(systemName: symbol(day.icon)).symbolRenderingMode(.multicolor).font(.title3)
+                        if let chance {
+                            Text("\(chance)%").font(.caption2.weight(.medium)).foregroundStyle(.cyan)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    .frame(minWidth: 32)
-                    .accessibilityLabel(day.text + (day.rain.map { "，降水概率 \($0)%" } ?? ""))
+                    .frame(width: dailyIconWidth).frame(minHeight: dailyRowHeight, alignment: .center)
+                    .accessibilityLabel(day.text + (chance.map { "，降水概率 \($0)%" } ?? ""))
                     Text("\(day.low)°").foregroundStyle(.white.opacity(0.68)).frame(minWidth: 31, alignment: .trailing)
                     DashboardTemperatureTrack(low: day.low, high: day.high, floor: floor, top: top, now: current)
                     Text("\(day.high)°").fontWeight(.semibold).frame(minWidth: 31, alignment: .trailing)
                 }
-                .font(.subheadline).monospacedDigit().padding(.vertical, 8)
+                .font(.subheadline).monospacedDigit().frame(minHeight: dailyRowHeight, alignment: .center).padding(.vertical, 3)
                 .accessibilityElement(children: .combine)
             }
         }
