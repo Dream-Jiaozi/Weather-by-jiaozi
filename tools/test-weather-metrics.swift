@@ -91,6 +91,22 @@ enum WeatherMetricsTests {
         let epoch = 947_182_440.0
         assert(MetricsDecoder.estimatedMoon(Date(timeIntervalSince1970: epoch)).name == "朔月")
         assert(MetricsDecoder.estimatedMoon(Date(timeIntervalSince1970: epoch + 14.76 * 86400)).name == "满月")
+        assert(DashboardWeatherPresentation.visibleChance(5, icon: "sun") == nil)
+        assert(DashboardWeatherPresentation.visibleChance(100, icon: "cloud") == nil)
+        assert(DashboardWeatherPresentation.visibleChance(0, icon: "rain") == nil)
+        assert(DashboardWeatherPresentation.visibleChance(nil, icon: "snow") == nil)
+        assert(DashboardWeatherPresentation.visibleChance(1, icon: "rain") == 1)
+        assert(DashboardWeatherPresentation.visibleChance(70, icon: "snow") == 70)
+        assert(DashboardWeatherPresentation.visibleChance(101, icon: "storm") == nil)
+        assert(abs((DashboardWeatherPresentation.dewPoint(temperature: 7, humidity: 55) ?? 99) - (-1.4)) < 1)
+        assert(DashboardWeatherPresentation.dewPoint(temperature: 7, humidity: 0) == nil)
+        assert(DashboardWeatherPresentation.uvCategory(2) == "低")
+        let history = HistoricalHighs(firstYear: 2021, lastYear: 2025, maximums: [
+            "2021-12-23": 3, "2022-12-23": 5, "2023-12-23": 7, "2024-12-23": 9, "2025-12-23": 11
+        ])
+        assert(history.average(for: "2026-12-23") == 7)
+        assert(history.average(for: "2026-12-24") == nil)
+        assert(HistoricalHighs.decode(dates: ["2021-12-23"], values: [3], firstYear: 2021, lastYear: 2025) == nil)
         print("PASS: WeatherCN fields, Open-Meteo fields, per-field provenance and matched dates, missing vs. zero, AQI CN, moon approximation")
     }
 }

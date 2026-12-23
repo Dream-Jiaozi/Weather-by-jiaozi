@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 struct DashboardOffsetKey: PreferenceKey {
     static let defaultValue: CGFloat = .greatestFiniteMagnitude
@@ -11,6 +12,7 @@ struct WeatherDashboard: View {
     let warningFetchedAt: Date?
     let warningStale: Bool
     let hourly: HourlyWeatherReport?
+    let history: HistoricalHighs?
     let forecastLoading: Bool
     let air: ModuleSnapshot<AirQualityCN>?
     let airNote: String?
@@ -59,7 +61,7 @@ struct WeatherDashboard: View {
         let hourRows: [(Date, HourItem)] = input.points.filter { $0.time > now }.map { hour in
             (hour.time, HourItem(id: String(hour.time.timeIntervalSince1970),
                                 title: DashboardCalendar.clock(hour.time, zone: input.timeZone), icon: symbol(hour.icon),
-                                chance: hour.precipitation, value: dashboardValue(hour.temperature, "°", precision: 0),
+                                chance: DashboardWeatherPresentation.visibleChance(hour.precipitation, icon: hour.icon), value: dashboardValue(hour.temperature, "°", precision: 0),
                                 description: hour.condition, tint: .white))
         }
         var solarRows: [(Date, HourItem)] = []
@@ -132,9 +134,8 @@ struct WeatherDashboard: View {
                     Text(label).fontWeight(.medium).frame(minWidth: 36, alignment: .leading)
                     VStack(spacing: 2) {
                         Image(systemName: symbol(day.icon)).symbolRenderingMode(.multicolor)
-                        if let chance = day.rain, chance > 0 {
-                            Text("\(chance)%").font(.caption2.weight(.semibold)).foregroundStyle(.cyan)
-                        }
+                        Text(DashboardWeatherPresentation.visibleChance(day.rain, icon: day.icon).map { "\($0)%" } ?? " ")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(.cyan).accessibilityHidden(true)
                     }
                     .frame(minWidth: 32)
                     .accessibilityLabel(day.text + (day.rain.map { "，降水概率 \($0)%" } ?? ""))
@@ -200,38 +201,122 @@ struct WeatherDashboard: View {
     }
 
     private var tiles: some View {
-        let speed = metrics.current
-        let todayForecast = today?.values ?? [:]
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: type.isAccessibilitySize ? 1 : 2), spacing: 8) {
-            tile("日出日落", icon: "sun.horizon", group: .sky,
-                 value: (today?.sunrise?.value ?? "—") + " / " + (today?.sunset?.value ?? "—"),
-                 note: (today?.sunrise?.isLocalEstimate == true || today?.sunset?.isLocalEstimate == true) ? "本机估算 · 当地时间" : "地区当地时间", fallback: false)
-            valueTile("紫外线指数", icon: "sun.max", group: .sky,
-                      value: speed[.uv] ?? todayForecast[.maximumUV], unit: "",
-                      note: speed[.uv] == nil ? "今日最高（预报）" : "当前")
-            valueTile("体感温度", icon: "thermometer.medium", group: .temperature, value: speed[.feelsLike], unit: "°", note: "当前体感")
-            valueTile("今日平均", icon: "chart.xyaxis.line", group: .temperature, value: todayForecast[.average], unit: "°", note: "日均预报气温")
-            valueTile("降水", icon: "drop", group: .precipitation, value: todayForecast[.precipitation], unit: " mm", note: "今日预计累计")
-            valueTile("能见度", icon: "eye", group: .precipitation, value: speed[.visibility], unit: " km", note: "当前")
-            valueTile("湿度", icon: "humidity", group: .precipitation, value: speed[.humidity], unit: "%", note: "相对湿度")
-            valueTile("气压", icon: "gauge.with.needle", group: .wind, value: speed[.pressure], unit: " hPa", note: metrics.pressureName)
+        let measurements = metrics.current
+        let daily = today?.values ?? [:]
+        let currentTemp = Double(report.current.temp)
+        let feels = measurements[.feelsLike]?.value ?? report.current.feels.map(Double.init)
+        let humidity = measurements[.humidity]?.value ?? report.current.humidity.map(Double.init)
+        let uv = measurements[.uv] ?? daily[.maximumUV]
+        let todayHigh = report.days.first { $0.date == DashboardCalendar.dayKey(.now) }?.high
+        let reference = history?.average(for: DashboardCalendar.dayKey(.now))
+        let delta = todayHigh.flatMap { high in reference.map { Double(high) - $0 } }
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: type.isAccessibilitySize ? 1 : 2), spacing: 10) {
+            metricTile("日出日落", icon: "sun.horizon", group: .sky) {
+                metricNumber(today?.sunset?.value ?? "—")
+                Text("日落").font(.subheadline)
+                Spacer(minLength: 6)
+                if let rise = today?.sunrise?.value, let set = today?.sunset?.value {
+                    DashboardSolarChart(rise: rise, set: set)
+                }
+                metricCaption("日出：\(today?.sunrise?.value ?? "—") · 本机估算")
+            }
+            metricTile("紫外线指数", icon: "sun.max", group: .sky) {
+                metricNumber(uv.map { dashboardValue($0.value, "", precision: 1) } ?? "—")
+                Text(uv.map { DashboardWeatherPresentation.uvCategory($0.value) } ?? "暂无数据").font(.subheadline)
+                Spacer(minLength: 8)
+                if let uv {
+                    Gauge(value: min(uv.value, 12), in: 0...12) { Text("紫外线指数") }
+                        .gaugeStyle(.linearCapacity).tint(Gradient(colors: [.green, .yellow, .orange, .red, .purple]))
+                        .labelsHidden()
+                }
+                metricCaption(measurements[.uv] == nil ? "今日最高（预报）" : "当前指数")
+            }
+            metricTile("体感温度", icon: "thermometer.medium", group: .temperature) {
+                metricNumber(feels.map { dashboardValue($0, "°", precision: 0) } ?? "—")
+                Text("实际气温：\(report.current.temp)°").font(.subheadline)
+                Spacer(minLength: 8)
+                if let feels {
+                    let difference = feels - currentTemp
+                    Gauge(value: max(-15, min(difference, 15)), in: -15...15) { Text("体感与实际温度差") }
+                        .gaugeStyle(.linearCapacity).tint(Gradient(colors: [.cyan, .mint, .orange])).labelsHidden()
+                    metricCaption(abs(difference) < 0.5 ? "体感接近实际气温。" : "体感温度\(difference > 0 ? "高" : "低") \(dashboardValue(abs(difference), "°"))。")
+                } else { metricCaption("当前体感暂无数据") }
+            }
+            metricTile("平均", icon: "chart.xyaxis.line", group: .temperature) {
+                metricNumber(delta.map { ($0 > 0.5 ? "+" : "") + dashboardValue($0, "°", precision: 0) } ?? "—")
+                Text(delta.map { abs($0) < 0.5 ? "接近同期最高均温" : ($0 > 0 ? "高于同期最高均温" : "低于同期最高均温") } ?? "同期历史数据暂缺")
+                    .font(.subheadline)
+                Spacer(minLength: 6)
+                HStack { metricCaption("今天"); Spacer(); Text(todayHigh.map { "最高 \($0)°" } ?? "—").font(.caption.weight(.semibold)) }
+                HStack { metricCaption("近5年同期"); Spacer(); Text(reference.map { dashboardValue($0, "°") } ?? "—").font(.caption.weight(.semibold)) }
+                metricCaption("历史：Open-Meteo · ERA5-Land")
+            }
+            metricTile("降水", icon: "drop.fill", group: .precipitation) {
+                metricNumber(daily[.precipitation].map { dashboardValue($0.value, "毫米") } ?? "—")
+                Text("今天").font(.subheadline)
+                Spacer(minLength: 8)
+                metricCaption(precipitationSummary)
+            }
+            metricTile("能见度", icon: "eye", group: .precipitation) {
+                metricNumber(measurements[.visibility].map { dashboardValue($0.value, "公里") } ?? "—")
+                Spacer(minLength: 8)
+                metricCaption(measurements[.visibility].map { $0.value >= 10 ? "视野良好。" : $0.value >= 4 ? "视野一般。" : "能见度较低，外出注意。" } ?? "当前能见度暂无数据")
+            }
+            metricTile("湿度", icon: "humidity", group: .precipitation) {
+                metricNumber(humidity.map { dashboardValue($0, "%", precision: 0) } ?? "—")
+                Spacer(minLength: 8)
+                if let humidity, let dew = DashboardWeatherPresentation.dewPoint(temperature: currentTemp, humidity: humidity) {
+                    metricCaption("露点温度约为 \(dashboardValue(dew, "°"))（估算）。")
+                } else { metricCaption("当前相对湿度") }
+            }
+            metricTile("气压", icon: "gauge.with.needle", group: .wind) {
+                if let pressure = measurements[.pressure]?.value {
+                    let seaLevel = metrics.pressureName == "海平面气压"
+                    let bounds: ClosedRange<Double> = seaLevel ? 950...1050 : 250...1150
+                    Gauge(value: min(max(pressure, bounds.lowerBound), bounds.upperBound), in: bounds) {
+                        Text("气压")
+                    } currentValueLabel: {
+                        Text(dashboardValue(pressure, "", precision: 1)).font(.headline.monospacedDigit()).minimumScaleFactor(0.65)
+                    } minimumValueLabel: { Text("低") } maximumValueLabel: { Text("高") }
+                        .gaugeStyle(.accessoryCircular).tint(.white.opacity(0.8))
+                        .scaleEffect(type.isAccessibilitySize ? 1 : 1.35)
+                        .frame(maxWidth: .infinity, minHeight: 92)
+                        .accessibilityValue(dashboardValue(pressure, " 百帕"))
+                    Text("百帕").font(.caption).frame(maxWidth: .infinity)
+                } else { metricNumber("—") }
+                Spacer(minLength: 6)
+                metricCaption(metrics.pressureName)
+            }
         }
     }
 
-    private func valueTile(_ label: String, icon: String, group: MetricGroup, value: MetricReading<Double>?, unit: String, note: String) -> some View {
-        tile(label, icon: icon, group: group, value: value.map { dashboardValue($0.value, unit) }, note: note,
-             fallback: value?.isOpenMeteoSupplement == true)
+    private var precipitationSummary: String {
+        let days = report.days.filter { $0.date >= DashboardCalendar.dayKey(.now) }
+        let totals = days.map { day in metrics.days.first { $0.date == day.date }?.values[.precipitation]?.value }
+        if !totals.isEmpty, totals.allSatisfy({ $0 == 0 }) { return "预计未来 \(totals.count) 天无降水。" }
+        return "今日预计累计降水量"
     }
 
-    private func tile(_ label: String, icon: String, group: MetricGroup, value: String?, note: String, fallback: Bool) -> some View {
-        card(group) {
-            cardHeading(label, icon: icon, link: false)
-            Text(value ?? "暂无数据").font(.system(.title3, design: .rounded).weight(.semibold))
-                .monospacedDigit().minimumScaleFactor(0.68).lineLimit(type.isAccessibilitySize ? 2 : 1)
-            Text(note).font(.caption).foregroundStyle(.white.opacity(0.75))
-            if fallback { providerNote }
-            else if !type.isAccessibilitySize { Text(" ").font(.caption2).accessibilityHidden(true) }
-        }
+    private func metricNumber(_ value: String) -> some View {
+        Text(value).font(.system(.largeTitle, design: .default).weight(.regular)).monospacedDigit()
+            .minimumScaleFactor(0.55).lineLimit(type.isAccessibilitySize ? 2 : 1)
+    }
+
+    private func metricCaption(_ note: String) -> some View {
+        Text(note).font(.caption).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func metricTile<Content: View>(_ title: String, icon: String, group: MetricGroup,
+                                            @ViewBuilder content: () -> Content) -> some View {
+        Button { openMetrics(group) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                cardHeading(title, icon: icon, link: false)
+                content()
+            }
+            .frame(maxWidth: .infinity, minHeight: type.isAccessibilitySize ? 160 : 156, alignment: .topLeading)
+            .padding(14).weatherPanel(radius: 21, snowLanding: true)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityElement(children: .combine)
     }
 
     private var providerNote: some View {
@@ -260,6 +345,44 @@ struct WeatherDashboard: View {
         }
         .font(.footnote.weight(.semibold)).foregroundStyle(accent.opacity(0.78))
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct DashboardSolarChart: View {
+    let rise: String
+    let set: String
+    private var clock: Double {
+        let components = Calendar(identifier: .gregorian).dateComponents(in: DashboardCalendar.china, from: .now)
+        return Double((components.hour ?? 0) * 60 + (components.minute ?? 0))
+    }
+    private func minutes(_ text: String) -> Double? {
+        let parts = text.split(separator: ":").compactMap { Double($0) }
+        guard parts.count >= 2 else { return nil }
+        return parts[0] * 60 + parts[1]
+    }
+    var body: some View {
+        if let start = minutes(rise), let end = minutes(set), end > start {
+            let duration = end - start
+            let fraction = (clock - start) / duration
+            Chart {
+                ForEach(0..<49, id: \.self) { tick in
+                    let x = Double(tick) / 48
+                    let y = cos((x - 0.5) * .pi * 2)
+                    LineMark(x: .value("时段", x), y: .value("日照", y))
+                        .foregroundStyle(.white.opacity(0.65)).lineStyle(StrokeStyle(lineWidth: 2.8))
+                        .interpolationMethod(.catmullRom)
+                }
+                RuleMark(y: .value("地平线", 0)).foregroundStyle(.white.opacity(0.35))
+                if fraction >= 0, fraction <= 1 {
+                    let x = 0.25 + fraction * 0.5
+                    PointMark(x: .value("太阳位置", x), y: .value("日照", cos((x - 0.5) * .pi * 2)))
+                        .symbolSize(55).foregroundStyle(.yellow)
+                }
+            }
+            .chartXScale(domain: 0.0...1.0).chartYScale(domain: -1.0...1.0)
+            .chartXAxis(.hidden).chartYAxis(.hidden).frame(height: 45)
+            .accessibilityLabel("日照轨迹，本机示意")
+        }
     }
 }
 

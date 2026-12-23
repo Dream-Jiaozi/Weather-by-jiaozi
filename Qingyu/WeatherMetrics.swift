@@ -445,3 +445,59 @@ enum WeatherLocationFixPolicy {
     static func retain(authorised: Bool, pagingAway: Bool) -> Bool { authorised && pagingAway }
     static func acceptCallback(active: Bool, authorised: Bool) -> Bool { active && authorised }
 }
+
+ 
+/// Presentation-only rules; raw probabilities remain available in detail views.
+enum DashboardWeatherPresentation {
+    static func visibleChance(_ chance: Int?, icon: String) -> Int? {
+        guard ["rain", "storm", "snow"].contains(icon), let chance, (1...100).contains(chance) else { return nil }
+        return chance
+    }
+
+    static func dewPoint(temperature: Double, humidity: Double) -> Double? {
+        guard temperature.isFinite, (-80...60).contains(temperature),
+              humidity.isFinite, humidity > 0, humidity <= 100 else { return nil }
+        let a = 17.625, b = 243.04
+        let gamma = log(humidity / 100) + a * temperature / (b + temperature)
+        let result = b * gamma / (a - gamma)
+        return result.isFinite ? min(result, temperature) : nil
+    }
+
+    static func uvCategory(_ value: Double) -> String {
+        switch value {
+        case ..<3: "低"
+        case ..<6: "中等"
+        case ..<8: "高"
+        case ..<11: "很高"
+        default: "极高"
+        }
+    }
+}
+
+/// Five completed calendar years of reanalysis, not a 30-year climate normal.
+struct HistoricalHighs: Codable, Sendable {
+    let firstYear: Int
+    let lastYear: Int
+    let maximums: [String: Double]
+
+    func average(for date: String) -> Double? {
+        guard date.count == 10, firstYear <= lastYear, lastYear - firstYear == 4 else { return nil }
+        let suffix = String(date.suffix(6))
+        let sample = (firstYear...lastYear).compactMap { maximums["\($0)\(suffix)"] }
+        // No comparison based on a partial or sparse response.
+        guard sample.count >= 4 else { return nil }
+        return sample.reduce(0, +) / Double(sample.count)
+    }
+
+    static func decode(dates: [String], values: [Double?], firstYear: Int, lastYear: Int) -> Self? {
+        guard firstYear <= lastYear, lastYear - firstYear == 4, dates.count == values.count else { return nil }
+        var maximums: [String: Double] = [:]
+        for (date, value) in zip(dates, values) {
+            guard date.count == 10, let year = Int(date.prefix(4)), (firstYear...lastYear).contains(year),
+                  let value, value.isFinite, (-90...65).contains(value) else { continue }
+            maximums[date] = value
+        }
+        guard maximums.count >= 365 * 4 else { return nil }
+        return .init(firstYear: firstYear, lastYear: lastYear, maximums: maximums)
+    }
+}

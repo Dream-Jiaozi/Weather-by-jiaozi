@@ -316,7 +316,7 @@ enum WeatherAPI {
         return k
     }
     private static func fetch(_ host: String, _ path: String, _ params: [String:String]) async throws -> Any {
-        guard ["api.open-meteo.com","geocoding-api.open-meteo.com","openapi.weathercn.com"].contains(host) else { throw WeatherFailure("不支持此数据服务。") }
+        guard ["api.open-meteo.com","archive-api.open-meteo.com","geocoding-api.open-meteo.com","openapi.weathercn.com"].contains(host) else { throw WeatherFailure("不支持此数据服务。") }
         var c=URLComponents(); c.scheme="https"; c.host=host; c.path=path
         c.queryItems=params.keys.sorted().map { URLQueryItem(name:$0,value:params[$0]) }
         c.percentEncodedQuery=c.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
@@ -439,6 +439,22 @@ enum WeatherAPI {
         let raw = try await china("/airquality/v1/global/observations/\(id).json", key)
         return MetricsDecoder.aqCN(raw)
     }
+    static func loadHistoricalHighs(_ city: City, lastYear: Int) async throws -> HistoricalHighs {
+        let firstYear = lastYear - 4
+        let raw = try await fetch("archive-api.open-meteo.com", "/v1/archive", [
+            "latitude": String(city.lat), "longitude": String(city.lon), "timezone": "Asia/Shanghai",
+            "start_date": "\(firstYear)-01-01", "end_date": "\(lastYear)-12-31",
+            "daily": "temperature_2m_max", "models": "era5_land", "temperature_unit": "celsius"
+        ])
+        guard let daily = (raw as? JSON)?.object("daily"), let dates = daily["time"] as? [String],
+              let entries = daily["temperature_2m_max"] as? [Any],
+              let result = HistoricalHighs.decode(dates: dates, values: entries.map { ($0 as? NSNumber)?.doubleValue },
+                                                   firstYear: firstYear, lastYear: lastYear) else {
+            throw OpenMeteoFailure.invalidPayload
+        }
+        return result
+    }
+
     static func loadOpenMetrics(_ city: City, days: Int = 5) async throws -> WeatherMetrics? {
         let doc = try await fetch("api.open-meteo.com", "/v1/forecast", [
             "latitude":String(city.lat),"longitude":String(city.lon),"timezone":"Asia/Shanghai","forecast_days":String(min(max(days, 1), 10)),

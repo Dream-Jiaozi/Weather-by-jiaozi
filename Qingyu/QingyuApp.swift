@@ -230,6 +230,25 @@ private enum HybridStores {
     static let weather = WeatherModuleCache<Forecast>("qingyu-weathercn-forecast-v1")
     static let alerts = WeatherModuleCache<QWeatherWarningBatch>("qingyu-qweather-alerts-v1")
     static let warningTTL = QWeatherWarningBatch.cacheTTL
+    static let history = WeatherModuleCache<HistoricalHighs>("qingyu-archive-highs-v1")
+    static let historyFailures = WeatherModuleCache<Bool>("qingyu-archive-retry-v1")
+    static let historyTTL: TimeInterval = 370 * 24 * 3600
+    static func historyKey(_ city: City, year: Int) -> String {
+        cacheKey(["era5_land", city.id, String(year)])
+    }
+    static func historicalHighs(_ city: City, year: Int) async -> ModuleSnapshot<HistoricalHighs>? {
+        let key = historyKey(city, year: year)
+        if let saved = await history.read(key, maxAge: historyTTL) { return saved }
+        if await historyFailures.read(key, maxAge: 3600) != nil { return nil }
+        do {
+            let result = try await WeatherAPI.loadHistoricalHighs(city, lastYear: year)
+            try Task.checkCancellation()
+            return await history.write(key, value: result)
+        } catch {
+            if !Task.isCancelled { _ = await historyFailures.write(key, value: true) }
+            return nil
+        }
+    }
     static let hours = WeatherModuleCache<HourlyWeatherReport>("qingyu-weathercn-hours-v1")
     static let air = WeatherModuleCache<AirQualityCN>("qingyu-qweather-air-v1")
     static let airTTL: TimeInterval = 60 * 60
@@ -278,6 +297,11 @@ private struct WeatherHome: View {
     @State private var showProvenance = false
     @State private var deckCities = SavedCity.deck()
     @State private var nativePageCache: [String: ModuleSnapshot<Forecast>] = [:]
+    @State private var nativeHistoryCache: [String: ModuleSnapshot<HistoricalHighs>] = [:]
+    private var historyYear: Int { (Int(DashboardCalendar.dayKey(.now).prefix(4)) ?? 2026) - 1 }
+    private func historySample(_ city: City) -> ModuleSnapshot<HistoricalHighs>? {
+        nativeHistoryCache[HybridStores.historyKey(city, year: historyYear)]
+    }
     @State private var nativeHourCache: [String: ModuleSnapshot<HourlyWeatherReport>] = [:]
     @State private var selectedHoursAt: Date?
     @State private var nativeAirCache: [String: ModuleSnapshot<AirQualityCN>] = [:]
@@ -580,6 +604,7 @@ private struct WeatherHome: View {
                     if let forecast = pageReport {
                         WeatherDashboard(report: forecast, alerts: pageAlerts, warningFetchedAt: pageWarningTime,
                                          warningStale: (pageWarningTime.map { Date.now.timeIntervalSince($0) >= HybridStores.warningTTL } ?? false) || (focused && warningsError != nil), hourly: pageHours,
+                                         history: pageCity.flatMap(historySample)?.value,
                                          forecastLoading: !focused || detailRefreshing, air: pageAir, airNote: focused ? airReadout : nil,
                                          openAlerts: { sheet = .warnings }, openHourly: showHourly,
                                          openMetrics: openMetric)
@@ -598,6 +623,12 @@ private struct WeatherHome: View {
                             Label("查看日出日落与月相 · 本机估算", systemImage: "sun.horizon")
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(16).weatherPanel(radius: 23)
                         }.buttonStyle(.plain)
+                    }
+                    if let history = pageCity.flatMap(historySample)?.value,
+                       history.average(for: DashboardCalendar.dayKey(.now)) != nil, pageReport != nil {
+                        Link("历史气温：Open-Meteo / ERA5-Land · CC BY 4.0",
+                             destination: URL(string: "https://open-meteo.com/en/docs/historical-weather-api")!)
+                            .font(.caption2).foregroundStyle(.white.opacity(0.82))
                     }
                     if focused {
                         if pageAlerts.isEmpty {
@@ -651,7 +682,7 @@ private struct WeatherHome: View {
                 if focused, compactHero, let current = pageReport?.current {
                     VStack(spacing: 2) {
                         Text(pageRawName).font(.headline).foregroundStyle(.white).lineLimit(1)
-                        Text("\(current.temp)° | \(current.text)").font(.caption.weight(.medium))
+                        Text("\(current.temp)°" + (current.feels.map { " | 体感温度：\($0)°" } ?? " | \(current.text)")).font(.subheadline.weight(.medium))
                             .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                     }
                     .padding(.horizontal, 16).padding(.vertical, 6)
@@ -770,6 +801,7 @@ private struct WeatherHome: View {
         let pageCity = nativePageCity(slot) ?? (focused ? city : nil)
         let liveMatches = focused && currentWeatherScopeMatches
         let forecastAt = pageCity.flatMap(nativePageSample)?.fetchedAt
+        let historyStamp = pageCity.flatMap(historySample).map { String($0.fetchedAt.timeIntervalSince1970) } ?? ""
         let hoursAt = pageCity.flatMap(nativeHoursSample)?.fetchedAt
         let presentation = WeatherPagerPresentationKey(slot: slot, city: pageCity?.id,
              provider: provider.rawValue, focus: focused,
@@ -777,11 +809,11 @@ private struct WeatherHome: View {
              hourlyAt: (liveMatches ? selectedHoursAt : nil) ?? hoursAt,
              airAt: (focused ? selectedAir?.fetchedAt : nil) ?? pageCity.flatMap(nativeAirSample)?.fetchedAt,
              warningsAt: (focused ? activeWarningTime : nil) ?? pageCity.flatMap(nativeWarningSample)?.fetchedAt,
-             focusedDetails: focused ? [
+             focusedDetails: [historyStamp] + (focused ? [
                 airReadout ?? "", failure ?? "", warningsError ?? "", String(liveMatches), String(loading),
                 String(detailRefreshing), String(needsWeatherKey), positioning.status, String(compactHero),
                 String(scenePhase == .active), String(sheet == nil), String(reduceMotion)
-             ] : [])
+             ] : []))
         return WeatherPagerContent(key: presentation) { AnyView(unifiedWeatherPage(slot)) }
     }
 
@@ -1007,6 +1039,7 @@ private struct WeatherHome: View {
     private enum MetricsRefreshPart: Sendable {
         case weather(Forecast?, String?)
         case hours(HourlyWeatherReport?)
+        case history(ModuleSnapshot<HistoricalHighs>?)
     }
 
     private func openMetric(_ group: MetricGroup) {
@@ -1301,12 +1334,16 @@ private struct WeatherHome: View {
             }
             guard applies() else { return }
             let requestCity = resolved
+            let archiveYear = historyYear
+            let archiveKey = HybridStores.historyKey(selected, year: archiveYear)
+            // History has its own cache and failure handling; only refresh for the settled city.
             await withTaskGroup(of: MetricsRefreshPart.self) { group in
                 group.addTask {
                     do { return .weather(try await RegularWeatherRouting.load(requestCity, provider: regular, chinaKey: selectedKey, qConfig: selectedQ), nil) }
                     catch { return .weather(nil, message(error)) }
                 }
                 group.addTask { .hours(try? await RegularWeatherRouting.hourly(requestCity, provider: regular, chinaKey: selectedKey, qConfig: selectedQ)) }
+                group.addTask { .history(await HybridStores.historicalHighs(selected, year: archiveYear)) }
                 for await item in group {
                     guard applies() else { group.cancelAll(); return }
                     switch item {
@@ -1320,6 +1357,8 @@ private struct WeatherHome: View {
                             if applies(), nativeCacheKeys.contains(storeKey) { nativePageCache[storeKey] = fresh }
                         } else { failure = error }
                         if applies() { loading = false }
+                    case .history(let sample):
+                        if let sample { nativeHistoryCache[archiveKey] = sample }
                     case .hours(let next):
                         if let next {
                             let received = Date.now
