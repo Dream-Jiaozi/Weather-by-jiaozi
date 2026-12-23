@@ -1391,13 +1391,13 @@ private struct WeatherHome: View {
                 Label("当前位置", systemImage: "location.fill")
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
             }
-            Text(displayCity.name).font(.system(.largeTitle, design: .default).weight(.regular))
+            Text(displayCity.name).font(.system(.largeTitle, design: .default).weight(.semibold))
                 .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
             if !displayCity.region.isEmpty && displayCity.region != displayCity.name {
-                Text(displayCity.region).font(.subheadline).foregroundStyle(.white.opacity(0.76))
+                Text(displayCity.region).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.76))
             }
             Text("\(now.temp)°")
-                .font(.system(size: min(heroTemperatureSize, 160), weight: .ultraLight)).monospacedDigit()
+                .font(.system(size: min(heroTemperatureSize, 160), weight: .light)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6).accessibilityLabel("气温 \(now.temp) 摄氏度")
             if let first = report.days.first(where: { $0.date == DashboardCalendar.dayKey(.now) }) {
                 ViewThatFits(in: .horizontal) {
@@ -1411,14 +1411,14 @@ private struct WeatherHome: View {
                     }
                 }
             }
-            Text(now.text).font(.title3.weight(.medium))
+            Text(now.text).font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center).padding(.top, 1)
-            if let feels, feels.isFinite {
-                Text("体感温度：\(feels.formatted(.number.precision(.fractionLength(0))))°")
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.88))
+            if let feels, feels.isFinite, (-150...100).contains(feels) {
+                Text("体感温度：\(Int(feels.rounded()))°")
+                    .font(.title3.weight(.semibold)).foregroundStyle(.white.opacity(0.96))
                     .monospacedDigit()
             } else {
-                Text("体感温度：暂无数据").font(.subheadline).foregroundStyle(.white.opacity(0.74))
+                Text("体感温度：暂无数据").font(.title3.weight(.semibold)).foregroundStyle(.white.opacity(0.74))
             }
         }
         .frame(maxWidth: .infinity, alignment: .top).padding(.bottom, 6)
@@ -1431,9 +1431,9 @@ private struct WeatherHome: View {
                 Text("最")
                 Text(suffix)
             }
-            .font(.caption2.weight(.medium))
+            .font(.caption2.weight(.semibold))
             Text("\(temperature)°")
-                .font(.system(.largeTitle, design: .default).weight(.light)).monospacedDigit()
+                .font(.system(.largeTitle, design: .default).weight(.medium)).monospacedDigit()
                 .lineLimit(1)
         }
         .foregroundStyle(.white.opacity(0.96))
