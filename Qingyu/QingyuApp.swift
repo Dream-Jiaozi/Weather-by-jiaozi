@@ -1385,31 +1385,62 @@ private struct WeatherHome: View {
 
     private func hero(_ report: Forecast, showing displayCity: City, location: Bool) -> some View {
         let now = report.current
-        return VStack(spacing: 2) {
+        let feels = report.metrics.current[.feelsLike]?.value ?? now.feels.map(Double.init)
+        return VStack(spacing: 5) {
             if location {
                 Label("当前位置", systemImage: "location.fill")
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
             }
-            Text(displayCity.name).font(.system(.largeTitle, design: .default).weight(.medium))
+            Text(displayCity.name).font(.system(.largeTitle, design: .default).weight(.regular))
                 .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
             if !displayCity.region.isEmpty && displayCity.region != displayCity.name {
-                Text(displayCity.region).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.76))
+                Text(displayCity.region).font(.subheadline).foregroundStyle(.white.opacity(0.76))
             }
             Text("\(now.temp)°")
                 .font(.system(size: min(heroTemperatureSize, 160), weight: .ultraLight)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6).accessibilityLabel("气温 \(now.temp) 摄氏度")
-            Label { Text(now.text) } icon: {
-                Image(systemName: symbol(now.icon)).symbolRenderingMode(.multicolor).accessibilityHidden(true)
-            }
-            .font(.title3.weight(.semibold))
             if let first = report.days.first(where: { $0.date == DashboardCalendar.dayKey(.now) }) {
-                Text("最高 \(first.high)°   最低 \(first.low)°")
-                    .font(.headline).foregroundStyle(.white.opacity(0.92)).monospacedDigit().padding(.top, 2)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 19) {
+                        heroExtreme("高", temperature: first.high)
+                        heroExtreme("低", temperature: first.low)
+                    }
+                    VStack(spacing: 4) {
+                        heroExtreme("高", temperature: first.high)
+                        heroExtreme("低", temperature: first.low)
+                    }
+                }
+            }
+            Text(now.text).font(.title3.weight(.medium))
+                .multilineTextAlignment(.center).padding(.top, 1)
+            if let feels, feels.isFinite {
+                Text("体感温度：\(feels.formatted(.number.precision(.fractionLength(0))))°")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.88))
+                    .monospacedDigit()
+            } else {
+                Text("体感温度：暂无数据").font(.subheadline).foregroundStyle(.white.opacity(0.74))
             }
         }
-        .frame(maxWidth: .infinity, alignment: .top).padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .top).padding(.bottom, 6)
         .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 5)
     }
+
+    private func heroExtreme(_ suffix: String, temperature: Int) -> some View {
+        HStack(spacing: 4) {
+            VStack(spacing: -1) {
+                Text("最")
+                Text(suffix)
+            }
+            .font(.caption2.weight(.medium))
+            Text("\(temperature)°")
+                .font(.system(.largeTitle, design: .default).weight(.light)).monospacedDigit()
+                .lineLimit(1)
+        }
+        .foregroundStyle(.white.opacity(0.96))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("最\(suffix) \(temperature) 摄氏度")
+    }
+
 
 
 }
